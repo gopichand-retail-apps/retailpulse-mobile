@@ -1,0 +1,28 @@
+{
+  "name": "retailpulse-reporting",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Loopback reporting service for the RetailPulse mobile client (synthetic local development).",
+  "type": "module",
+  "packageManager": "npm@11.12.1",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "scripts": {
+    "api": "node --env-file=.local/dev.env server/main.ts",
+    "operator": "node --env-file=.local/dev.env tools/operator.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint .",
+    "format:check": "biome format .",
+    "test": "node --test --test-concurrency=1 tests/*.test.ts",
+    "coverage": "node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=server/**/*.ts --test-coverage-exclude=server/main.ts --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=90 tests/*.test.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "24.13.2",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,10 @@
+document_id,document_revision,line_id,line_type,location_code,business_date,sku,currency,net_amount_minor,amount_basis,original_document_id,original_line_id
+D1001,1,L1,sale,S01,2026-11-02,SKU-TEA-01,USD,1000,net_ex_tax,,
+D1001,1,L2,sale,S01,2026-11-02,SKU-MUG-02,USD,2500,net_ex_tax,,
+R2001,1,L1,return,S01,2026-11-03,SKU-TEA-01,USD,-200,net_ex_tax,D1001,L1
+D1002,1,L1,sale,S01,2026-11-03,SKU-POT-03,USD,1999,net_ex_tax,,
+D1003,1,L1,sale,S01,2026-11-05,SKU-TEA-01,CAD,4200,net_ex_tax,,
+D1004,1,L1,sale,S01,2026-11-05,SKU-MUG-02,USD,750,net_ex_tax,,
+D1001,1,L1,sale,S01,2026-11-02,SKU-TEA-01,USD,1000,net_ex_tax,,
+D1005,1,L1,sale,S01,2026-11-06,SKU-TEA-01,USD,1300,gross_inc_tax,,
+R2002,1,L1,return,S01,2026-11-06,SKU-TEA-01,USD,-100,net_ex_tax,D9999,L1

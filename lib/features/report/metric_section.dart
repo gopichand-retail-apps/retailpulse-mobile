@@ -1,0 +1,70 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/providers.dart';
+import '../../app/theme.dart';
+import '../../core/money.dart';
+import '../../shared/ui.dart';
+import 'points_table.dart';
+import 'report_models.dart';
+import 'trend_chart.dart';
+
+/// One currency's net sales: value or honest unknown, trend and table.
+/// From 840 logical pixels the chart and table sit side by side.
+class MetricSection extends ConsumerWidget {
+  const MetricSection({super.key, required this.report, required this.series});
+
+  final NetSalesSeries report;
+  final CurrencySeries series;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final copy = ref.watch(copyProvider);
+    final total = series.totalMinor;
+    final through = throughDate(report.toLocalExclusive);
+    final chart = TrendChart(series: series, fromLocal: report.fromLocal, through: through);
+    final table = PointsTable(series: series);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(Space.l),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                copy.text('metric.title', {'currency': series.currency}),
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            const SizedBox(height: Space.s),
+            Semantics(
+              label: total == null ? copy.text('metric.unknown') : spokenMinor(total, series.currency, copy.locale),
+              excludeSemantics: true,
+              child: Text(
+                total == null ? copy.text('metric.unknown') : formatMinor(total, series.currency, copy.locale),
+                style: Theme.of(context).textTheme.displaySmall,
+              ),
+            ),
+            if (total == null)
+              Text(copy.text('metric.unknownReason'), style: TextStyle(color: context.tokens.muted)),
+            Text(copy.plural('metric.lines', series.contributors), style: TextStyle(color: context.tokens.muted)),
+            const SizedBox(height: Space.l),
+            LayoutBuilder(
+              builder: (context, constraints) => constraints.maxWidth >= 808
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: chart),
+                        const SizedBox(width: Space.xl),
+                        Expanded(child: table),
+                      ],
+                    )
+                  : Column(children: [chart, const SizedBox(height: Space.l), table]),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

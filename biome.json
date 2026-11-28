@@ -1,0 +1,11 @@
+{
+  "files": {
+    "includes": ["package.json", "tsconfig.json", "biome.json", "server/**", "tests/**", "tools/**"]
+  },
+  "formatter": { "indentStyle": "space", "lineWidth": 115 },
+  "javascript": { "formatter": { "semicolons": "asNeeded", "trailingCommas": "all" } },
+  "linter": {
+    "enabled": true,
+    "rules": { "preset": "recommended" }
+  }
+}
