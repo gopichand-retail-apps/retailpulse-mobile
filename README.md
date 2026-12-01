@@ -9,10 +9,10 @@ contributing source lines. Missing data is shown as unknown, never as zero.
 | Part | Technology | Path |
 | --- | --- | --- |
 | Native client (Android, iOS) | Flutter 3.50.1, Dart 3.14, Riverpod 3.5, Material 3 | `lib/` |
-| Reporting service, loopback only | Node 24.15 ESM (TypeScript type stripping), `node:sqlite`, zod | `server/` |
+| Reporting service | Node 24.15 ESM (TypeScript type stripping), `node:sqlite`, zod | `server/` |
 
-Version 0.1.0 (build 1). There is no downloadable build: no release key, approved HTTPS service or distribution
-channel exists yet, so nothing is published. See [release evidence](docs/RELEASE-EVIDENCE.md).
+Version 0.1.0. Android rehearsal builds and their verification are recorded in
+[release evidence](docs/RELEASE-EVIDENCE.md). Play distribution requires owner-approved signing and HTTPS hosting.
 
 ## What works in slice RP-A
 
@@ -59,6 +59,10 @@ flutter run -d emulator-5590 --dart-define=RP_API_BASE=http://127.0.0.1:47320
 
 Debug builds accept plain HTTP only to `127.0.0.1` or `localhost`. Every other build needs an HTTPS origin.
 Without one, the app says that no reporting service is configured.
+
+Android release builds require an explicit `RP_ANDROID_PROFILE`. See the
+[packaging profiles](docs/RELEASE-EVIDENCE.md#packaging-and-promotion) and the
+[HTTPS deployment and recovery runbook](docs/INFRASTRUCTURE-AND-COST.md#v7-deployment-on-an-owner-managed-linux-host).
 
 ## Checks
 

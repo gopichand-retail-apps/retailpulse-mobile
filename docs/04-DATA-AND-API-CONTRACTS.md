@@ -140,9 +140,20 @@ localize by `code`.
 
 **Series response.**
 
-- `points[].valueMinor` is `null` exactly when that day's `coverage` is `missing`. The client rejects any response
-  that breaks this rule.
-- `totalMinor` is `null` when any point is missing or when a partial period has an observed net of zero.
+- `points[].observationCoverage` describes the evidence for this currency and day. Complete days have a verified
+  amount, including zero. Partial days have contributing facts and incomplete coverage. Their nonzero amounts
+  are provisional and an offsetting partial day carries `valueMinor: null`. Missing days carry no facts and no
+  amount. The period's top-level coverage counts apply to the selected currencies together.
+- The legacy `points[].coverage` still pairs `missing` with `valueMinor: null` for installed v1 clients. Updated
+  clients use `observationCoverage` and infer partial coverage from a positive `contributors` count on a legacy
+  null point when the additive field is absent. The route, formula version, snapshots and SQLite schema are
+  compatible in either client/server upgrade order.
+- `totalMinor` is `null` when any daily amount is unknown or a partial period's observed net sums to zero.
+  A nonzero total spanning partial days is an observed amount.
+- `sourceWatermarks` list up to 20 sources at the selected location and snapshot revision, independently of the
+  date and currency filters. `lastIngestAt` is the last batch commit timestamp for that source. The legacy keys
+  `coveredFrom` and `coveredToExclusive` are the minimum imported start and maximum exclusive end. These
+  endpoints can enclose gaps. The app displays the latter as an inclusive end date.
 - The location's own currency always comes first; other currencies follow in alphabetical order.
 
 An OpenAPI 3.1 file is not written yet (see the backlog).

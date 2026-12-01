@@ -72,20 +72,23 @@ function verifiedDays(db: Database, locationId: string, revision: number, query:
 function seriesFor(currency: string, days: string[], verified: Set<string>, sums: DaySum[]) {
   let total = 0
   let contributors = 0
-  let anyMissing = false
+  let anyUnknown = false
   const byDay = new Map(sums.filter((entry) => entry.currency === currency).map((entry) => [entry.day, entry]))
   const points = days.map((day) => {
     const sum = byDay.get(day)
-    const state: Coverage = verified.has(day) ? "complete" : sum?.net ? "partial" : "missing"
-    contributors += sum?.n ?? 0
-    if (state === "missing") {
-      anyMissing = true
-      return { start: day, coverage: state, valueMinor: null, contributors: sum?.n ?? 0 }
-    }
-    total += sum?.net ?? 0
-    return { start: day, coverage: state, valueMinor: sum?.net ?? 0, contributors: sum?.n ?? 0 }
+    const count = sum?.n ?? 0
+    const observedNet = sum?.net ?? 0
+    const complete = verified.has(day)
+    const observationCoverage: Coverage = complete ? "complete" : count > 0 ? "partial" : "missing"
+    const valueMinor = complete || observedNet !== 0 ? observedNet : null
+    contributors += count
+    if (valueMinor === null) anyUnknown = true
+    else total += valueMinor
+    // Installed v1 clients require a null value to have legacy "missing" coverage.
+    const coverage = valueMinor === null ? ("missing" as const) : observationCoverage
+    return { start: day, coverage, observationCoverage, valueMinor, contributors: count }
   })
-  const totalKnown = !anyMissing && (total !== 0 || verified.size === days.length)
+  const totalKnown = !anyUnknown && (total !== 0 || verified.size === days.length)
   return { currency, totalMinor: totalKnown ? total : null, contributors, points }
 }
 
@@ -123,12 +126,19 @@ export function netSalesSeries(db: Database, principal: Principal, query: Series
   }
   const completeness: Coverage =
     counts.missingDays === days.length ? "missing" : counts.completeDays === days.length ? "complete" : "partial"
-  const sourceWatermarks = many<Record<string, string>>(
+  // These are location-wide import bounds per source. The intervals can contain gaps.
+  const sourceWatermarks = many<{
+    sourceId: string
+    sourceName: string
+    coveredFrom: string
+    coveredToExclusive: string
+    lastIngestAt: string
+  }>(
     db,
     `SELECT b.source_id AS sourceId, s.name AS sourceName, min(b.coverage_from) AS coveredFrom,
      max(b.coverage_to_exclusive) AS coveredToExclusive, max(b.committed_at) AS lastIngestAt
      FROM import_batch b JOIN data_source s ON s.id = b.source_id WHERE b.location_id = ? AND b.revision <= ?
-     GROUP BY b.source_id, s.name ORDER BY s.name LIMIT 20`,
+     GROUP BY b.source_id, s.name ORDER BY s.name, b.source_id LIMIT 20`,
     location.id,
     revision,
   ).map((row) => ({ ...row }))

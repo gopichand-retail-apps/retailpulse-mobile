@@ -26,9 +26,11 @@ const managerPassword = String.fromEnvironment('RP_IT_MANAGER_PASSWORD');
 
 /// Stands in for the system document picker, which a test cannot operate.
 class FixtureFileSource implements ExportFileSource {
+  String name = 'sales-export-s01-v1.csv';
+  String csv = salesExportS01;
+
   @override
-  Future<PickedExport?> pick() =>
-      readBoundedExport('sales-export-s01-v1.csv', Stream.value(utf8.encode(salesExportS01)));
+  Future<PickedExport?> pick() => readBoundedExport(name, Stream.value(utf8.encode(csv)));
 }
 
 Future<void> pumpUntil(WidgetTester tester, Finder finder, {Duration timeout = const Duration(seconds: 30)}) async {
@@ -72,6 +74,7 @@ void main() {
     await initializeDateFormatting('en');
     final copy = CopyCatalog.decode(await rootBundle.loadString('public/retailpulse.model.json'));
     final store = SecureSessionStore();
+    final files = FixtureFileSource();
     await store.clear();
     final base = parseApiBase(apiBase, debug: true)!;
     await tester.pumpWidget(
@@ -79,7 +82,7 @@ void main() {
         overrides: [
           copyProvider.overrideWithValue(copy),
           sessionStoreProvider.overrideWithValue(store),
-          exportFileSourceProvider.overrideWithValue(FixtureFileSource()),
+          exportFileSourceProvider.overrideWithValue(files),
           apiClientProvider.overrideWithValue(ApiClient(base: base, client: http.Client())),
         ],
         retry: (_, _) => null,
@@ -151,6 +154,41 @@ void main() {
     expect(find.text('Return of D1001/L1 · 2026-11-03 · rev 1', skipOffstage: false), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
+    await signOut(tester);
+    expect(await store.read(), isNull);
+
+    // Owner: add a later, incomplete file whose two USD lines offset.
+    files.name = 'offsetting-s01.csv';
+    files.csv = [
+      salesExportS01.split('\n').first,
+      'D1101,1,L1,sale,S01,2026-11-09,SKU-TEA-01,USD,500,net_ex_tax,,',
+      'R1101,1,L1,return,S01,2026-11-09,SKU-TEA-01,USD,-500,net_ex_tax,D1101,L1',
+    ].join('\n');
+    await signIn(tester, 'owner@retailpulse.test', ownerPassword);
+    await pumpUntil(tester, find.byTooltip('More actions'));
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Import sales export'));
+    await tester.pumpAndSettle();
+    await scrollTo(tester, find.text('Choose CSV file'));
+    await tester.tap(find.text('Choose CSV file'));
+    await pumpUntil(tester, find.textContaining('offsetting-s01.csv'));
+    await scrollTo(tester, find.text('Preview import'));
+    await tester.tap(find.text('Preview import'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await scrollTo(tester, find.text('2 new · 0 corrections · 0 already imported · 0 rejected'));
+    await scrollTo(tester, find.text('Confirm import'));
+    await tester.tap(find.text('Confirm import'));
+    await pumpUntil(tester, find.text('Import saved'));
+    await scrollTo(tester, find.text('View report'));
+    await tester.tap(find.text('View report'));
+    await pumpUntil(tester, find.text('Harbor Street · 2026-11-09 to 2026-11-09'));
+    await expectRow(tester, r'^2026-11-09: Final net unknown, 2 contributing lines, Partial coverage');
+    await scrollTo(tester, find.text('Unknown'));
+    expect(find.text('Unknown'), findsOneWidget);
+    final importBounds = find.textContaining('end as late as 2026-11-09. Dates between imports may be missing.');
+    await scrollTo(tester, importBounds);
+    expect(importBounds, findsOneWidget);
     await signOut(tester);
     expect(await store.read(), isNull);
   });

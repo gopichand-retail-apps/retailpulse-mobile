@@ -26,21 +26,27 @@ class SeriesPoint {
   final String start;
   final Coverage coverage;
 
-  /// Net minor units; null exactly when [coverage] is missing.
+  /// Verified net for complete days, observed net for nonzero partial days.
+  /// Null when there is no amount to show.
   final int? valueMinor;
   final int contributors;
 
   factory SeriesPoint.fromJson(JsonMap json) {
-    final coverage = Coverage.parse(json.string('coverage'), 'coverage');
+    final legacyCoverage = Coverage.parse(json.string('coverage'), 'coverage');
     final value = json.optionalInteger('valueMinor');
-    if ((coverage == Coverage.missing) != (value == null)) {
+    if ((legacyCoverage == Coverage.missing) != (value == null) || (legacyCoverage == Coverage.partial && value == 0)) {
       throw const MalformedResponse('valueMinor');
     }
+    final contributors = json.integer('contributors');
+    final expectedCoverage = legacyCoverage == Coverage.missing && contributors > 0 ? Coverage.partial : legacyCoverage;
+    final wireCoverage = json.optionalString('observationCoverage');
+    final coverage = wireCoverage == null ? expectedCoverage : Coverage.parse(wireCoverage, 'observationCoverage');
+    if (coverage != expectedCoverage) throw const MalformedResponse('observationCoverage');
     return SeriesPoint(
       start: json.localDate('start'),
       coverage: coverage,
       valueMinor: value,
-      contributors: json.integer('contributors'),
+      contributors: contributors,
     );
   }
 }
@@ -55,7 +61,7 @@ class CurrencySeries {
 
   final String currency;
 
-  /// Null when any day in the period is missing.
+  /// Null when a daily amount is unknown or a zero total lacks full coverage.
   final int? totalMinor;
   final int contributors;
   final List<SeriesPoint> points;
@@ -95,20 +101,22 @@ class ReportLocation {
 class Watermark {
   const Watermark({
     required this.sourceName,
-    required this.coveredFrom,
-    required this.coveredToExclusive,
+    required this.earliestImportFrom,
+    required this.latestImportToExclusive,
     required this.lastIngestAt,
   });
 
   final String sourceName;
-  final String coveredFrom;
-  final String coveredToExclusive;
+
+  /// Location-wide bounds of this source's imported file ranges. Gaps can occur.
+  final String earliestImportFrom;
+  final String latestImportToExclusive;
   final DateTime lastIngestAt;
 
   factory Watermark.fromJson(JsonMap json) => Watermark(
     sourceName: json.string('sourceName'),
-    coveredFrom: json.localDate('coveredFrom'),
-    coveredToExclusive: json.localDate('coveredToExclusive'),
+    earliestImportFrom: json.localDate('coveredFrom'),
+    latestImportToExclusive: json.localDate('coveredToExclusive'),
     lastIngestAt: json.instant('lastIngestAt'),
   );
 }
@@ -214,9 +222,7 @@ class DrillRow {
       lineRef: json.string('lineRef'),
       sku: json.string('sku'),
       netMinor: json.integer('netMinor'),
-      originalLine: originalDocument == null || originalLine == null
-          ? null
-          : '$originalDocument/$originalLine',
+      originalLine: originalDocument == null || originalLine == null ? null : '$originalDocument/$originalLine',
     );
   }
 }
@@ -229,9 +235,6 @@ class RowsPage {
 
   factory RowsPage.fromJson(Object? body) {
     final json = JsonMap.of(body, 'rows');
-    return RowsPage(
-      rows: json.list('rows', DrillRow.fromJson),
-      nextCursor: json.optionalString('nextCursor'),
-    );
+    return RowsPage(rows: json.list('rows', DrillRow.fromJson), nextCursor: json.optionalString('nextCursor'));
   }
 }

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show setEquals;
+
 import '../../core/json.dart';
 import '../report/report_models.dart';
 
@@ -33,8 +35,7 @@ class DataSource {
   final String id;
   final String name;
 
-  factory DataSource.fromJson(JsonMap json) =>
-      DataSource(id: json.string('id'), name: json.string('name'));
+  factory DataSource.fromJson(JsonMap json) => DataSource(id: json.string('id'), name: json.string('name'));
 }
 
 /// What the service says this person may see and do. Capabilities only shape
@@ -66,6 +67,17 @@ class Scope {
   final List<DataSource> sources;
   final bool canImport;
   final bool canDrill;
+
+  /// Report and import routes can survive metadata refreshes with the same grants.
+  bool hasSameAccessAs(Scope other) =>
+      role == other.role &&
+      canImport == other.canImport &&
+      canDrill == other.canDrill &&
+      setEquals(
+        locations.map((entry) => entry.location.id).toSet(),
+        other.locations.map((entry) => entry.location.id).toSet(),
+      ) &&
+      setEquals(sources.map((entry) => entry.id).toSet(), other.sources.map((entry) => entry.id).toSet());
 
   factory Scope.fromJson(Object? body) {
     final json = JsonMap.of(body, 'scope');

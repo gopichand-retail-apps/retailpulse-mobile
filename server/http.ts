@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto"
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { RequestListener } from "node:http"
+import { createServer as createTlsServer, type ServerOptions } from "node:https"
 import { audit, type Clock, withCorrelation } from "./audit.ts"
 import type { Database } from "./db.ts"
 import { allow, Failure } from "./failure.ts"
@@ -12,7 +14,12 @@ type LimitSettings = {
   requestsPerMinute: number
   concurrent: number
 }
-export type ApiOptions = { clock?: Clock; limits?: Partial<LimitSettings>; log?: (line: string) => void }
+export type ApiOptions = {
+  clock?: Clock
+  limits?: Partial<LimitSettings>
+  log?: (line: string) => void
+  tls?: { authority: string; credentials: Pick<ServerOptions, "key" | "cert"> }
+}
 const defaults: LimitSettings = {
   signInPerMinute: 20,
   previewsPerMinute: 12,
@@ -26,7 +33,7 @@ const messages: Record<string, string> = {
   RATE_LIMITED: "Too many requests. Try again later.",
 }
 
-/** Process-local admission: a local control for one loopback service, not distributed protection. */
+/** Admission budgets are shared by callers to this one process. */
 class Admission {
   private readonly windows = new Map<string, { until: number; count: number }>()
   private running = 0
@@ -74,9 +81,10 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
   }
 }
 
-function checkCaller(req: IncomingMessage) {
+function checkCaller(req: IncomingMessage, authority?: string) {
   const port = req.socket.localPort
-  allow([`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host ?? ""), 403, "HOST_REJECTED")
+  const allowedHosts = authority ? [authority] : [`127.0.0.1:${port}`, `localhost:${port}`]
+  allow(allowedHosts.includes(req.headers.host ?? ""), 403, "HOST_REJECTED")
   const site = req.headers["sec-fetch-site"]
   allow(req.headers.origin === undefined && (site === undefined || site === "none"), 403, "ORIGIN_REJECTED")
 }
@@ -92,14 +100,14 @@ function send(res: ServerResponse, correlationId: string, result: Result, retryA
   res.end(JSON.stringify(result.data))
 }
 
-export function createApi(db: Database, options: ApiOptions = {}): Server {
+export function createApi(db: Database, options: ApiOptions = {}) {
   const now = options.clock ?? (() => new Date())
   const limits = { ...defaults, ...options.limits }
   const admission = new Admission(now, limits.concurrent)
   const routes = buildRoutes(db, now)
 
   async function dispatch(req: IncomingMessage, state: { route?: Route; principal?: Principal }): Promise<Result> {
-    checkCaller(req)
+    checkCaller(req, options.tls?.authority)
     const uri = req.url ?? ""
     allow(uri.startsWith("/") && !uri.startsWith("//") && uri.length <= 2048, 400, "INVALID_PATH")
     const url = new URL(uri, "http://127.0.0.1")
@@ -140,7 +148,7 @@ export function createApi(db: Database, options: ApiOptions = {}): Server {
     }
   }
 
-  return createServer((req, res) => {
+  const handle: RequestListener = (req, res) => {
     const correlationId = randomUUID()
     const started = performance.now()
     const state: { route?: Route; principal?: Principal } = {}
@@ -165,5 +173,8 @@ export function createApi(db: Database, options: ApiOptions = {}): Server {
         JSON.stringify({ at: now().toISOString(), correlationId, route, status: result.status, ms: elapsed }),
       )
     })
-  })
+  }
+  return options.tls
+    ? createTlsServer({ ...options.tls.credentials, minVersion: "TLSv1.2", handshakeTimeout: 10_000 }, handle)
+    : createServer(handle)
 }

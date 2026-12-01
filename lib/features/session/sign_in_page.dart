@@ -11,7 +11,9 @@ import 'session_controller.dart';
 /// Email and password sign-in. Autofill and paste stay enabled for password
 /// managers. A refusal keeps what was typed and is announced to screen readers.
 class SignInPage extends ConsumerStatefulWidget {
-  const SignInPage({super.key});
+  const SignInPage({super.key, required this.synthetic});
+
+  final bool synthetic;
 
   @override
   ConsumerState<SignInPage> createState() => _SignInPageState();
@@ -114,8 +116,10 @@ class _SignInPageState extends ConsumerState<SignInPage> {
                     const SizedBox(height: Space.xl),
                     FilledButton(onPressed: _busy ? null : _submit, child: Text(copy.text('signIn.submit'))),
                     if (_busy) const Padding(padding: EdgeInsets.only(top: Space.m), child: LinearProgressIndicator()),
-                    const SizedBox(height: Space.xl),
-                    Text(copy.text('app.environment'), style: TextStyle(color: context.tokens.muted)),
+                    if (widget.synthetic) ...[
+                      const SizedBox(height: Space.xl),
+                      Text(copy.text('app.environment'), style: TextStyle(color: context.tokens.muted)),
+                    ],
                   ],
                 ),
               ),

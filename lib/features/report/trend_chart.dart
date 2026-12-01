@@ -10,10 +10,8 @@ import '../../core/copy.dart';
 import '../../core/money.dart';
 import 'report_models.dart';
 
-/// Daily bars with a textual summary. Complete days are filled bars, days
-/// without returns are outlined bars and missing days are hollow circles on
-/// the baseline, so coverage never depends on color. The same points are in
-/// the table below. Screen readers adjust the selection; keyboards use arrows.
+/// Daily bars with a textual summary. Outlined bars show provisional amounts,
+/// diamonds show partial days with unknown net and circles show missing days.
 class TrendChart extends ConsumerStatefulWidget {
   const TrendChart({super.key, required this.series, required this.fromLocal, required this.through});
 
@@ -35,35 +33,48 @@ class _TrendChartState extends ConsumerState<TrendChart> {
     setState(() => _selected = index.clamp(0, _points.length - 1));
   }
 
-  String _valueText(CopyCatalog copy, SeriesPoint point) =>
-      pointValueText(copy, point, widget.series.currency);
+  String _valueText(CopyCatalog copy, SeriesPoint point) => pointValueText(copy, point, widget.series.currency);
 
   String _summary(CopyCatalog copy) {
     final known = _points.where((p) => p.valueMinor != null).toList();
-    if (known.isEmpty) return copy.text('chart.none');
+    final missing = _points.where((p) => p.coverage == Coverage.missing).length;
+    final unknown = _points.length - known.length - missing;
+    return [
+      if (known.isEmpty) copy.text('chart.none') else _range(copy, known),
+      if (missing > 0) copy.plural('chart.gaps', missing),
+      if (unknown > 0) copy.plural('chart.unknown', unknown),
+    ].join(' ');
+  }
+
+  String _range(CopyCatalog copy, List<SeriesPoint> known) {
     final low = known.reduce((a, b) => b.valueMinor! < a.valueMinor! ? b : a);
     final high = known.reduce((a, b) => b.valueMinor! > a.valueMinor! ? b : a);
-    final gaps = _points.length - known.length;
-    final range = copy.text('chart.range', {
+    return copy.text('chart.range', {
       'low': _valueText(copy, low),
       'lowDate': low.start,
       'high': _valueText(copy, high),
       'highDate': high.start,
     });
-    return gaps == 0 ? range : '$range ${copy.text('chart.gaps', {'count': gaps})}';
+  }
+
+  String _annotation(CopyCatalog copy, int index) {
+    final point = _points[index];
+    return copy.text('chart.selected', {
+      'date': point.start,
+      'value': _valueText(copy, point),
+      'coverage': coverageText(copy, point.coverage),
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final copy = ref.watch(copyProvider);
     final tokens = context.tokens;
-    final selected = _selected;
-    final selectedText = selected == null
-        ? null
-        : copy.text('chart.selected', {
-            'date': _points[selected].start,
-            'value': _valueText(copy, _points[selected]),
-          });
+    final index = _selected;
+    final selected = index != null && index < _points.length ? index : null;
+    final selectedText = selected == null ? null : _annotation(copy, selected);
+    final next = (selected ?? -1) + 1;
+    final previous = (selected ?? 0) - 1;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -87,9 +98,11 @@ class _TrendChartState extends ConsumerState<TrendChart> {
               'summary': _summary(copy),
             }),
             hint: copy.text('chart.hint'),
-            value: selectedText ?? '',
-            onIncrease: () => _select((selected ?? -1) + 1),
-            onDecrease: () => _select((selected ?? 1) - 1),
+            value: selectedText ?? copy.text('chart.unselected'),
+            increasedValue: next < _points.length ? _annotation(copy, next) : null,
+            decreasedValue: previous >= 0 ? _annotation(copy, previous) : null,
+            onIncrease: next < _points.length ? () => _select(next) : null,
+            onDecrease: previous >= 0 ? () => _select(previous) : null,
             child: GestureDetector(
               onTapDown: (details) {
                 final box = context.findRenderObject() as RenderBox?;
@@ -147,7 +160,9 @@ class _BarsPainter extends CustomPainter {
     final top = math.max(0, values.fold<int>(0, math.max));
     final bottom = math.min(0, values.fold<int>(0, math.min));
     final span = math.max(1, top - bottom).toDouble();
-    final zeroY = size.height * top / span;
+    const inset = 6.0;
+    final plotHeight = math.max(0.0, size.height - 2 * inset);
+    final zeroY = inset + plotHeight * top / span;
     final slot = size.width / points.length;
     final barWidth = math.max(1.0, slot * 0.7);
     canvas.drawLine(Offset(0, zeroY), Offset(size.width, zeroY), Paint()..color = baseline);
@@ -157,17 +172,27 @@ class _BarsPainter extends CustomPainter {
       final emphasis = i == selected;
       if (point.valueMinor == null) {
         final radius = math.min(barWidth / 2, 5.0);
-        canvas.drawCircle(
-          Offset(centerX, zeroY),
-          radius,
-          Paint()
-            ..color = emphasis ? selection : missing
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5,
-        );
+        final partial = point.coverage == Coverage.partial;
+        final paint = Paint()
+          ..color = emphasis ? selection : (partial ? bar : missing)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5;
+        if (partial) {
+          canvas.drawPath(
+            Path()
+              ..moveTo(centerX, zeroY - radius)
+              ..lineTo(centerX + radius, zeroY)
+              ..lineTo(centerX, zeroY + radius)
+              ..lineTo(centerX - radius, zeroY)
+              ..close(),
+            paint,
+          );
+        } else {
+          canvas.drawCircle(Offset(centerX, zeroY), radius, paint);
+        }
         continue;
       }
-      final height = size.height * point.valueMinor! / span;
+      final height = plotHeight * point.valueMinor! / span;
       final rect = Rect.fromLTRB(
         centerX - barWidth / 2,
         math.min(zeroY, zeroY - height),
@@ -187,13 +212,23 @@ class _BarsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BarsPainter old) =>
-      old.points != points || old.selected != selected || old.bar != bar || old.missing != missing;
+      old.points != points ||
+      old.selected != selected ||
+      old.bar != bar ||
+      old.selection != selection ||
+      old.baseline != baseline ||
+      old.missing != missing;
 }
 
 /// Shared label for a series point, used by the chart and the table.
-String pointValueText(CopyCatalog copy, SeriesPoint point, String currency) => point.valueMinor == null
-    ? copy.text('table.noData')
-    : formatMinor(point.valueMinor!, currency, copy.locale);
+String pointValueText(CopyCatalog copy, SeriesPoint point, String currency) {
+  final value = point.valueMinor;
+  if (value == null) {
+    return copy.text(point.coverage == Coverage.partial ? 'table.unknownNet' : 'table.noData');
+  }
+  final amount = formatMinor(value, currency, copy.locale);
+  return point.coverage == Coverage.partial ? copy.text('metric.observed', {'amount': amount}) : amount;
+}
 
 String coverageText(CopyCatalog copy, Coverage coverage) => switch (coverage) {
   Coverage.complete => copy.text('coverage.complete'),

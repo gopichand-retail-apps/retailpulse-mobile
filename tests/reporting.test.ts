@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { afterEach, beforeEach, describe, test } from "node:test"
+import { openDatabase } from "../server/db.ts"
 import { Failure } from "../server/failure.ts"
 import { revokeGrant } from "../server/identity/directory.ts"
 import { commitImport, previewImport } from "../server/ingest/imports.ts"
@@ -125,13 +126,21 @@ describe("net merchandise sales from an imported export", () => {
     assert.deepEqual(usd?.points[0], {
       start: "2026-11-01",
       coverage: "missing",
+      observationCoverage: "missing",
       valueMinor: null,
       contributors: 0,
     })
-    assert.deepEqual(usd?.points[3], { start: "2026-11-04", coverage: "complete", valueMinor: 0, contributors: 0 })
+    assert.deepEqual(usd?.points[3], {
+      start: "2026-11-04",
+      coverage: "complete",
+      observationCoverage: "complete",
+      valueMinor: 0,
+      contributors: 0,
+    })
     assert.deepEqual(usd?.points[5], {
       start: "2026-11-06",
       coverage: "missing",
+      observationCoverage: "missing",
       valueMinor: null,
       contributors: 0,
     })
@@ -186,9 +195,154 @@ describe("net merchandise sales from an imported export", () => {
     assert.deepEqual(series.currencies[0]?.points[0], {
       start: "2026-11-20",
       coverage: "partial",
+      observationCoverage: "partial",
       valueMinor: 1000,
       contributors: 1,
     })
+  })
+
+  test("offsetting facts are evidence even when the final net is unknown", () => {
+    const partial = previewImport(
+      world.db,
+      world.owner,
+      {
+        sourceId: world.sourceId,
+        locationId: world.s01,
+        includesReturns: true,
+        csv: exportOf(
+          "A1,1,L1,sale,S01,2026-11-02,SKU-A,USD,500,net_ex_tax,,",
+          "R1,1,L1,return,S01,2026-11-02,SKU-A,USD,-500,net_ex_tax,A1,L1",
+          "A3,1,L1,sale,S01,2026-11-06,SKU-A,USD,125,net_ex_tax,,",
+        ),
+      },
+      world.clock.now,
+    )
+    const receipt = commitImport(world.db, world.owner, partial.previewId, world.clock.now)
+    assert.deepEqual(receipt.totals, [{ currency: "USD", lines: 3, netMinor: 125 }])
+    importS01(
+      world,
+      exportOf(
+        "A2,1,L1,sale,S01,2026-11-03,SKU-A,USD,500,net_ex_tax,,",
+        "R2,1,L1,return,S01,2026-11-03,SKU-A,USD,-500,net_ex_tax,A2,L1",
+      ),
+      { coverageFrom: "2026-11-03", coverageToExclusive: "2026-11-05" },
+    )
+    const report = (fromLocal: string, toLocalExclusive: string) =>
+      netSalesSeries(
+        world.db,
+        world.manager,
+        { locationId: world.s01, fromLocal, toLocalExclusive, currency: "USD" },
+        world.clock.now,
+      )
+    const all = report("2026-11-02", "2026-11-07")
+    assert.deepEqual(all.coverage, { completeDays: 2, partialDays: 2, missingDays: 1 })
+    const usd = all.currencies[0]
+    assert.deepEqual(
+      usd?.points.map(({ coverage, observationCoverage, valueMinor, contributors }) => [
+        coverage,
+        observationCoverage,
+        valueMinor,
+        contributors,
+      ]),
+      [
+        ["missing", "partial", null, 2],
+        ["complete", "complete", 0, 2],
+        ["complete", "complete", 0, 0],
+        ["missing", "missing", null, 0],
+        ["partial", "partial", 125, 1],
+      ],
+    )
+    assert.equal(usd?.totalMinor, null)
+    const offsetting = report("2026-11-02", "2026-11-03")
+    assert.equal(offsetting.currencies[0]?.totalMinor, null)
+    assert.equal(report("2026-11-03", "2026-11-05").currencies[0]?.totalMinor, 0)
+    assert.equal(report("2026-11-06", "2026-11-07").currencies[0]?.totalMinor, 125)
+    const reopened = openDatabase(world.file.path)
+    try {
+      const rows = netSalesRows(reopened, world.manager, { snapshotId: offsetting.snapshotId }, world.clock.now)
+      assert.deepEqual(
+        rows.rows.map((row) => [row.kind, row.netMinor, row.originalDocumentRef]),
+        [
+          ["sale", 500, null],
+          ["return", -500, "A1"],
+        ],
+      )
+    } finally {
+      reopened.close()
+    }
+  })
+
+  test("freshness keeps each source's import time and bounds across covered days and gaps", () => {
+    importS01(world, exportOf("A1,1,L1,sale,S01,2026-11-02,SKU-A,USD,500,net_ex_tax,,"), {
+      coverageFrom: "2026-11-02",
+      coverageToExclusive: "2026-11-03",
+    })
+    world.clock.advance(60_000)
+    const secondSourceId = randomUUID()
+    const secondSourceTime = world.clock.now().toISOString()
+    world.db
+      .prepare(
+        "INSERT INTO data_source (id, business_id, kind, name, created_at) VALUES (?,?,'sales_export_v1',?,?)",
+      )
+      .run(secondSourceId, world.owner.businessId, "Second export", secondSourceTime)
+    const secondSource = previewImport(
+      world.db,
+      world.owner,
+      {
+        sourceId: secondSourceId,
+        locationId: world.s01,
+        includesReturns: true,
+        completeCoverage: true,
+        coverageFrom: "2026-11-12",
+        coverageToExclusive: "2026-11-13",
+        csv: exportOf("B1,1,L1,sale,S01,2026-11-12,SKU-A,USD,250,net_ex_tax,,"),
+      },
+      world.clock.now,
+    )
+    commitImport(world.db, world.owner, secondSource.previewId, world.clock.now)
+    world.clock.advance(60_000)
+    const latest = world.clock.now().toISOString()
+    importS01(world, exportOf("A2,1,L1,sale,S01,2026-11-09,SKU-A,USD,900,net_ex_tax,,"), {
+      coverageFrom: "2026-11-09",
+      coverageToExclusive: "2026-11-10",
+    })
+
+    const days = [
+      ["2026-11-02", "2026-11-03", "complete", 500],
+      ["2026-11-05", "2026-11-06", "missing", null],
+      ["2026-11-09", "2026-11-10", "complete", 900],
+      ["2026-11-12", "2026-11-13", "complete", 250],
+      ["2026-11-14", "2026-11-15", "missing", null],
+    ] as const
+    for (const [fromLocal, toLocalExclusive, completeness, total] of days) {
+      const report = netSalesSeries(
+        world.db,
+        world.viewer,
+        { locationId: world.s01, fromLocal, toLocalExclusive },
+        world.clock.now,
+      )
+      assert.deepEqual(
+        [report.fromLocal, report.toLocalExclusive, report.completeness],
+        [fromLocal, toLocalExclusive, completeness],
+      )
+      assert.equal(report.currencies[0]?.totalMinor, total)
+      assert.deepEqual(report.sourceWatermarks, [
+        {
+          sourceId: world.sourceId,
+          sourceName: "Register export",
+          coveredFrom: "2026-11-02",
+          coveredToExclusive: "2026-11-10",
+          lastIngestAt: latest,
+        },
+        {
+          sourceId: secondSourceId,
+          sourceName: "Second export",
+          coveredFrom: "2026-11-12",
+          coveredToExclusive: "2026-11-13",
+          lastIngestAt: secondSourceTime,
+        },
+      ])
+    }
   })
 
   test("re-importing the same file is a no-op that returns the original receipt", () => {

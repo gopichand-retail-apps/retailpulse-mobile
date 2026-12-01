@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { loadConfig } from "../server/config.ts"
+import { loadConfig, loadServiceConfig } from "../server/config.ts"
 import { openDatabase } from "../server/db.ts"
 import { bootstrapOwner } from "../server/identity/bootstrap.ts"
 import { addLocation, addMember } from "../server/identity/directory.ts"
 import { authenticate, signIn } from "../server/identity/sessions.ts"
 import { migrate } from "../server/migrate.ts"
+import { recover, recoveryKey } from "./recovery.ts"
 
 /**
  * Local operator commands. They use the same service modules as the API and never print passwords.
@@ -14,8 +15,10 @@ import { migrate } from "../server/migrate.ts"
  *   bootstrap <spec.json> <password.txt> single-use first-owner enrollment for an empty instance
  *   it-setup                             create a fresh synthetic IT book (RETAILPULSE_ENV=it only)
  */
-const [command, specPath, passwordPath] = process.argv.slice(2)
-const config = loadConfig(process.env)
+const [command, specPath, passwordPath, keyPath] = process.argv.slice(2)
+const config = ["production", "rehearsal"].includes(process.env.RETAILPULSE_ENV ?? "")
+  ? loadServiceConfig(process.env)
+  : loadConfig(process.env)
 const now = () => new Date()
 
 async function itSetup() {
@@ -70,11 +73,20 @@ async function itSetup() {
 }
 
 async function main() {
-  if (command === "migrate") {
+  if ((command === "backup" || command === "restore") && specPath && passwordPath && keyPath) {
+    const key = recoveryKey(readFileSync(keyPath, "utf8"))
+    try {
+      const version = await recover(command, specPath, passwordPath, key)
+      process.stdout.write(`${JSON.stringify({ event: command, schemaVersion: version })}\n`)
+    } finally {
+      key.fill(0)
+    }
+  } else if (command === "migrate") {
     const db = openDatabase(config.databasePath)
     process.stdout.write(`Schema version ${migrate(db)}.\n`)
     db.close()
   } else if (command === "bootstrap" && specPath && passwordPath) {
+    mkdirSync(dirname(config.databasePath), { recursive: true, mode: 0o700 })
     const db = openDatabase(config.databasePath)
     try {
       migrate(db)
@@ -86,7 +98,10 @@ async function main() {
       db.close()
     }
   } else if (command === "it-setup") await itSetup()
-  else throw new Error("Use: migrate | bootstrap <spec.json> <password.txt> | it-setup")
+  else
+    throw new Error(
+      "Use: migrate | bootstrap <spec> <password-file> | it-setup | backup/restore <source> <target> <key-file>",
+    )
 }
 
 await main()

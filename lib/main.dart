@@ -1,7 +1,11 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -33,12 +37,20 @@ Future<void> main() async {
     ProviderScope(
       overrides: [
         copyProvider.overrideWithValue(copy),
-        if (base != null) apiClientProvider.overrideWithValue(ApiClient(base: base, client: http.Client())),
+        if (base != null) apiClientProvider.overrideWithValue(ApiClient(base: base, client: _transport(base))),
       ],
       retry: (_, _) => null,
-      child: RetailPulseApp(configured: base != null),
+      child: RetailPulseApp(configured: base != null, synthetic: kDebugMode || base?.host == 'localhost'),
     ),
   );
+}
+
+http.Client _transport(Uri base) {
+  const certificate = String.fromEnvironment('RP_REHEARSAL_CERT');
+  if (certificate.isEmpty || base.scheme != 'https' || base.host != 'localhost') return http.Client();
+  final context = SecurityContext(withTrustedRoots: false);
+  context.setTrustedCertificatesBytes(base64Decode(certificate));
+  return IOClient(HttpClient(context: context));
 }
 
 class _BrokenBundle extends StatelessWidget {

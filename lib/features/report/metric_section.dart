@@ -21,6 +21,9 @@ class MetricSection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final copy = ref.watch(copyProvider);
     final total = series.totalMinor;
+    final provisional = series.points.any((point) => point.coverage == Coverage.partial);
+    final amount = total == null ? copy.text('metric.unknown') : formatMinor(total, series.currency, copy.locale);
+    final spokenAmount = total == null ? amount : spokenMinor(total, series.currency, copy.locale);
     final through = throughDate(report.toLocalExclusive);
     final chart = TrendChart(series: series, fromLocal: report.fromLocal, through: through);
     final table = PointsTable(series: series);
@@ -39,15 +42,16 @@ class MetricSection extends ConsumerWidget {
             ),
             const SizedBox(height: Space.s),
             Semantics(
-              label: total == null ? copy.text('metric.unknown') : spokenMinor(total, series.currency, copy.locale),
+              label: total != null && provisional
+                  ? copy.text('metric.observed', {'amount': spokenAmount})
+                  : spokenAmount,
               excludeSemantics: true,
               child: Text(
-                total == null ? copy.text('metric.unknown') : formatMinor(total, series.currency, copy.locale),
+                total != null && provisional ? copy.text('metric.observed', {'amount': amount}) : amount,
                 style: Theme.of(context).textTheme.displaySmall,
               ),
             ),
-            if (total == null)
-              Text(copy.text('metric.unknownReason'), style: TextStyle(color: context.tokens.muted)),
+            if (total == null) Text(copy.text('metric.unknownReason'), style: TextStyle(color: context.tokens.muted)),
             Text(copy.plural('metric.lines', series.contributors), style: TextStyle(color: context.tokens.muted)),
             const SizedBox(height: Space.l),
             LayoutBuilder(
@@ -60,7 +64,13 @@ class MetricSection extends ConsumerWidget {
                         Expanded(child: table),
                       ],
                     )
-                  : Column(children: [chart, const SizedBox(height: Space.l), table]),
+                  : Column(
+                      children: [
+                        chart,
+                        const SizedBox(height: Space.l),
+                        table,
+                      ],
+                    ),
             ),
           ],
         ),

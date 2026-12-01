@@ -58,6 +58,7 @@ node_modules/
 !.env.example
 *.sqlite
 *.sqlite-*
+*.rpbackup
 
 # Local Android, iOS and signing configuration
 **/local.properties
@@ -69,3 +70,4 @@ node_modules/
 *.p12
 *.mobileprovision
 *.apk
+*.aab
