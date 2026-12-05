@@ -8,7 +8,8 @@ param(
     [string]$Flutter = 'C:\Users\chand\develop\expenseflow-flutter-3.50.1\ready\bin\flutter.bat',
     [string]$Adb = 'C:\Users\chand\Documents\Codex\android-sdk\platform-tools\adb.exe',
     [string]$NodeDir = 'E:\New repos for portfolio\Retail apps\.tools\node-v24.15.0-win-x64',
-    [int]$Port = 47321
+    [int]$Port = 47321,
+    [switch]$Capture
 )
 # Native tools write progress to stderr; failures are detected from exit codes instead.
 $ErrorActionPreference = 'Continue'
@@ -18,8 +19,11 @@ $node = Join-Path $NodeDir 'node.exe'
 
 $avd = (& $Adb -s $Serial emu avd name | Select-Object -First 1).Trim()
 if ($avd -ne 'RetailPulse_RPA_API35') { throw "Refusing to run on $Serial ($avd); expected RetailPulse_RPA_API35." }
-& $node '..\..\scripts\check-ports.mjs' $Port
-if ($LASTEXITCODE -ne 0) { throw "Port $Port is in use; nothing was stopped." }
+$probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+$probe.ExclusiveAddressUse = $true
+try { $probe.Start() }
+catch { throw "Port $Port is in use." }
+finally { $probe.Stop() }
 
 $run = Join-Path '.local\it' ("run-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $env:RETAILPULSE_ENV = 'it'
@@ -40,11 +44,14 @@ try {
     if (-not $ready) { throw 'The IT service did not become ready.' }
 
     & $Adb -s $Serial reverse "tcp:$Port" "tcp:$Port" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not map port $Port on $Serial." }
     & $Flutter test integration_test/report_flow_test.dart `
         -d $Serial `
+        "--dart-define=RP_IT_CAPTURE=$($Capture.IsPresent.ToString().ToLowerInvariant())" `
         "--dart-define=RP_API_BASE=http://127.0.0.1:$Port" `
         "--dart-define=RP_IT_OWNER_PASSWORD=$($credentials.owner.password)" `
-        "--dart-define=RP_IT_MANAGER_PASSWORD=$($credentials.manager.password)" *> (Join-Path $run 'drive.log')
+        "--dart-define=RP_IT_MANAGER_PASSWORD=$($credentials.manager.password)" `
+        "--dart-define=RP_IT_VIEWER_PASSWORD=$($credentials.viewer.password)" *> (Join-Path $run 'drive.log')
     $result = $LASTEXITCODE
     Write-Output "IT book: $run; device test exit code: $result"
     if ($result -ne 0) { throw "Integration test failed; see $run\drive.log." }

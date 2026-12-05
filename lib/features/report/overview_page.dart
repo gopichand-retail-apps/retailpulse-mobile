@@ -90,7 +90,7 @@ class _OverviewPageState extends ConsumerState<OverviewPage> {
   bool _stillHasAccess(Session originating) {
     if (!mounted) return false;
     final active = ref.read(sessionProvider).value;
-    return active != null && active.token == originating.token && active.scope.hasSameAccessAs(originating.scope);
+    return active != null && active.loginKey == originating.loginKey && active.scope.hasSameAccessAs(originating.scope);
   }
 
   @override

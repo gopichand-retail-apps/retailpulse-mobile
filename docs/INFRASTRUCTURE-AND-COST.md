@@ -19,11 +19,10 @@ cost cannot be verified, the integration stays disconnected.
 
 ## V7 deployment on an owner-managed Linux host
 
-The local rehearsal uses the same HTTPS entry point as the production profile. The production profile needs
-one approved Linux host, local persistent storage, a DNS name with a trusted certificate, and a dedicated
-`retailpulse` operating-system user. The Node service terminates TLS directly on port 443. SQLite remains
-the reporting authority in both profiles. Schema 2 and the Flutter v1 API are carried forward. PostgreSQL
-and Workers remain future options if availability, capacity or deployment measurements require a change.
+This historical runbook applies to the SQLite HTTPS rehearsal. Use RETAILPULSE_ENV=rehearsal with a
+loopback localhost origin and private disposable certificate. For connected production follow the
+[PostgreSQL and identity deployment](#connected-release-deployment) below. The service still uses
+one dedicated retailpulse OS account and Node terminates TLS directly.
 
 | Resource | Planned cost | Condition |
 | --- | --- | --- |
@@ -42,7 +41,7 @@ and Workers remain future options if availability, capacity or deployment measur
    The account can write this directory. The source, systemd unit and environment file are root-owned.
    Allow the service account to read the TLS certificate and private key, with key access limited to its
    group. Set `RETAILPULSE_ORIGIN`, `RETAILPULSE_DB`, `RETAILPULSE_TLS_CERT` and
-   `RETAILPULSE_TLS_KEY` using `deploy/service.env.example`. Use `umask 077` for operator commands.
+   `RETAILPULSE_TLS_KEY` in a protected rehearsal-specific environment file. Use `umask 077` for operator commands.
 3. Start from an empty volume with `node --env-file=/etc/retailpulse/service.env tools/operator.ts bootstrap
    <owner-spec.json> <protected-password-file>` as the service account. Use a validated owner specification
    and a one-time secret handoff. Enroll viewers using the authenticated owner’s `POST /v1/members` and
@@ -117,3 +116,37 @@ at 1 MiB and 5,000 rows. Measure requests, statements per import, CPU, latency, 
 backup storage and egress with that load before choosing a provider or runtime. Budget ceiling is $0 incremental.
 Hosted plan eligibility and shared quota are unverified. On quota or connectivity failure, show unavailable
 coverage and retry the same import confirmation when its outcome is uncertain.
+
+
+## Connected release deployment
+
+The manifest is [retailpulse.service](../deploy/retailpulse.service) with [the production environment template](../deploy/service.env.example). The proposed hosts are an owner-approved Linux Node host, Neon for the reporting book and one approved Supabase Auth project per environment. Protect the runtime URL and TLS key outside the checkout. Use a separate migration account, with the runtime grants from [postgres-roles.sql](../deploy/postgres-roles.sql). The server requires a migrated schema and at least one active staff binding before it opens the production listener. The migration account is absent from the unit environment. The service accepts a direct PostgreSQL URL, enforces certificate validation, and caps the local pool at four connections. Use the direct endpoint for migrations and verify actual transport and rotation in staging.
+
+| Resource | $0 pilot estimate and qualification |
+| --- | --- |
+| HTTPS API, DNS and TLS | $0 incremental on an explicitly approved existing host and domain with certificate renewal. This is conditional on the owner confirming service capacity, availability, OS maintenance and allowed use. |
+| Neon PostgreSQL | The public Free listing shows 100 CU-hours per project per month and 1 GB per project. Confirm regional availability, compute limits, aggregate storage, egress, restore window and the account’s current headroom. Use the public budget in the sizing calculation and measure actual Neon usage before increasing the pilot. [Neon pricing](https://neon.com/pricing) |
+| Supabase Auth | The public Free listing shows 50,000 MAU, two active projects and 5 GB uncached egress. Count unique active staff across all apps sharing the issuer. Confirm the owner’s projects, provider eligibility, quota and email delivery if the enrollment method needs email. [Supabase pricing](https://supabase.com/pricing) |
+| Recovery and support | $0 incremental only with approved independent encrypted backup storage, a verified recovery secret and a support destination staffed by the operator. |
+
+For sizing, a pilot with 20 staff, one daily report and four additional reads each produces at most 3,000 client report requests per month at 30 days, plus logins and imports. With a 25 KiB response budget that is about 73 MiB of API response data. At a hypothetical 0.25 CU while active for four hours daily, a 30-day month uses 30 CU-hours. Idle timers, parallel apps, branch activity, database traffic, retained historical facts, backup storage and browser auth traffic must be measured on the approved environment. See the recorded local 5,000-row test in [release evidence](RELEASE-EVIDENCE.md). Use redacted request durations and statuses for 429, 503, import reconciliation failures, source watermark gaps and sustained high latency. On quota failure the API reports a retryable failure, and a previously sent confirmation can be checked using the same receipt key. There is no paid fallback.
+
+### Cutover and recovery
+
+1. Inventory SQLite schema, business, source, location, staff and grant IDs, snapshots, in-flight previews and original payload form. Take an encrypted backup with **tools/operator.ts backup**, restore to a new private path and migrate that copy to the current schema. Keep the unchanged source and backup.
+2. Apply the PostgreSQL schema with **node tools/postgres-transfer.ts migrate** and the protected **RETAILPULSE_PG_MIGRATION_URL**. Freeze the old writer before the authoritative copy. Run **node tools/postgres-transfer.ts transfer <restored-copy>** against an empty shadow target. It compares canonical per-table hashes and counts and exact per-location currency totals. Any mismatch rolls back the copy. Inspect the last SQLite revision and the target revision before enabling writes.
+3. Preserve unexpired commits and cursors across the switch. A previously issued SQLite session cannot authorize the connected API. Use a fresh linked identity, replay a known receipt and read a historical snapshot, then run one isolated correction and compare totals and old-line visibility. Check an expired cursor produces a fresh-report action.
+4. Before PostgreSQL has new writes, rollback by directing clients to the frozen old writer with approved matching identity and service settings. Once PostgreSQL has new writes, pause ingestion, archive its new batches, reconcile revisions and recover forward on a clean PostgreSQL target. Copying the old SQLite book back over the database would discard acknowledged writes.
+5. For PostgreSQL disaster recovery, the operator records a consistent protected **pg_dump** from the direct endpoint and restores it into a fresh authorized target with **pg_restore**. Keep a separately encrypted backup, verify grants, receipt replay, counts, stock-independent per-currency totals and historical pages from the recovered target. Confirm backup frequency, maximum acceptable data loss and time to reopen, recovery keys, rotation and operator contacts before production. Stage the restore under the runtime role before releasing writes.
+
+### Issuer and provider enrollment
+
+1. The identity operator configures Supabase Auth with asymmetric JWT keys, public sign-up off, anonymous sign-in off, and manual identity linking enabled only for controlled enrollment. Restrict provider applications to intended accounts or groups where supported. Use distinct environment and app callback registrations. Disable any sign-in method after enrollment that the operator has not approved for staff use. [Supabase general configuration](https://supabase.com/docs/guides/auth/general-configuration) · [Identity linking](https://supabase.com/docs/guides/auth/auth-identity-linking)
+2. Create the issuer identity through the admin interface. Verify the person against the organization’s staff directory, hand over the initial sign-in securely, and manually link the verified provider identity while signed in as that staff member. Record the issuer UUID and confirmed provider identity, and keep the existing immutable RetailPulse person ID and business/location grant. Use an operator-controlled enrollment address and verify the issuer’s automatic-linking behavior in staging. Do not enroll by matching email or domain. A test account reusing an external email must acquire neither a new issuer identity nor access to the pre-enrolled subject.
+3. With the verified staff member, obtain short-lived issuer proof from the controlled enrollment session into a protected file. The migration operator runs **node tools/postgres-transfer.ts link <protected-access-token-file> <staff-id>** with **RETAILPULSE_AUTH_ISSUER** and the migration URL. The command verifies issuer, signing key, audience, expiry and subject, then stores the binding. The person ID comes from the verified staff record. Check an unknown subject receives 403, and retire the token file through the enrollment process. Revocation sets **staff_identity.revoked_at**, **person.disabled_at** or **location_grant.revoked_at** through the authorized operator path and revokes the issuer session where appropriate.
+4. Register the provider callback as the Supabase project’s **/auth/v1/callback**. Register the native return URL in the Supabase allowlist as **<application-id>.auth://callback**, using the actual Android package or iOS bundle ID. Set Flutter **RP_API_BASE**, **RP_AUTH_ORIGIN**, **RP_AUTH_PUBLISHABLE_KEY**, **RP_AUTH_CALLBACK_SCHEME** and comma-separated **RP_AUTH_PROVIDERS**. Supported identifiers are **google**, **azure**, **apple** and **facebook**. Register the Azure tenant, the Apple services identifier and rotating client secret, and the other provider client credentials in the approved issuer configuration. The mobile bundle uses a publishable key only. [Native callbacks](https://supabase.com/docs/guides/auth/native-mobile-deep-linking)
+5. For every configured provider on physical Android and iOS, verify the exact production scheme returns to the initiating app, cancellation leaves the sign-in screen usable, expiry rotates or purges the secure credential, an unknown signup leaves no user row, and removing the app grant blocks the next report and receipt replay. Inspect outbound destinations and confirm that protected groups and duplicate-email identities are denied. These checks authorize enabling each provider. The isolated JWT and browser fixtures cover app behavior locally.
+
+### Promotion checklist
+
+The operations owner approves the support and privacy URLs, registered app identity, Android version code and upload signer before release. Compare the signed AAB manifest, SDK inventory, output digest and expected package and signer with the owner’s Play record. Run install and upgrade on ARM64 hardware via the intended test track, including 16 KB operation where applicable, TalkBack, file chooser, offline/reconnect and both access roles. Record Play Data safety for configured identity and reporting destinations, reviewer access, audience, content rating and retention. Pause rollout for denied-scope regressions, receipt inconsistencies or identity callback failure and use a higher version code for the corrective release. [Play target API](https://support.google.com/googleplay/android-developer/answer/11926878) · [16 KB checks](https://developer.android.com/guide/practices/page-sizes)

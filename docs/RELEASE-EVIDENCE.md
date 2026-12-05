@@ -1,5 +1,58 @@
 # Native build and release evidence
 
+## December 4–5, 2026 · PostgreSQL and connected identity
+
+**Revision and environment.** Implementation branch `implement/retailpulse-connected-reporting` is based on reviewed `e756a5dcf24f231e4600cd7d1cd17b888db7200f`. Fetched `origin/main` is `303a83d54624988f242e6199c9d7bad4256a2439` and is an ancestor. The delivered working tree extends that reviewed revision. Windows host, Node 24.15.0, Flutter 3.50.1, Dart 3.14, PostgreSQL 18.7 on 127.0.0.1:54783, JDK 21 and dedicated `RetailPulse_RPA_API35` x86_64 emulator. Local setup used synthetic books, isolated files, distinct database names and task-owned ports. Incremental spend was $0.
+
+**Baseline.** With shell-default Node 22.13.1, `npm.cmd test` could not load TypeScript by default. Switching this work to the repo’s pinned Node restored the intended entry point. The reviewed Flutter baseline passed 56 tests. The first reproduced product failure used two acknowledged previews of the same extract, removed the second preview as expiry cleanup would, and retried it. Before schema 3, the retry returned `PREVIEW_UNAVAILABLE`. The retry now returns the original receipt from a durable, account-bound alias. Existing batch and preview IDs are preserved. Production schema 4 adds verified staff bindings.
+
+| Gate | Command and result |
+| --- | --- |
+| Node and real storage parity | `npm.cmd run coverage` with `RETAILPULSE_PG_TEST_URL` and `RETAILPULSE_PG_TEST_RUNTIME_URL` on the isolated cluster passed 59 tests, 99.31% lines, 91.91% branches and 97.92% functions. `npm.cmd test` on SQLite passed 57 before the PostgreSQL suite was added. The PostgreSQL test is skipped when its dedicated test URL is absent. |
+| Static checks | `npm.cmd run typecheck`, `npm.cmd run lint`, `npm.cmd run format:check`, `flutter analyze --no-pub` passed. |
+| Flutter | `flutter test --no-pub --coverage --reporter expanded` passed 68 tests with 91.17% line coverage (1,560 of 1,711). Browser fixtures exercise Google, Azure, Apple and Facebook PKCE callback exchange, cancellation and a malformed callback. Session fixtures check expiry and refresh, deny purging for an old bearer, and block an old account’s delayed scope response from overwriting the new account. |
+| Device | `tools/run-it.ps1 -Serial emulator-5590 -Port 47348 -Capture` passed against a fresh PostgreSQL IT book. The owner previewed and confirmed, a second manager session narrowed the USD table to November 2 and traced USD 35.00 to two lines, and a viewer saw the authorized aggregates. The later offsetting import showed unknown net and two contributing lines. The same device test passed on a fresh SQLite IT book with tools/run-it.ps1 -Serial emulator-5590 -Port 47350 -Capture. Earlier runs exposed test timing, matcher and semantics-handle cleanup errors. The final runs use row-specific matchers and confirm the import switches before submitting. The fixture injects the picked file. Production provider callback, physical accessibility, Android Play-track install and upgrade and iOS remain separate owner-side checks. |
+
+**Fixture and independent results.** Harbor Street’s `sales_export.v1` file contains six accepted lines, one duplicate and two relevant rejected lines. It publishes USD 6,049 and CAD 4,200 minor units across accepted lines. Correcting **D1001/L1** from +1,000 to +2,700 independently increases USD by 1,700. The migrated revision has USD 7,749 and CAD 4,200. The cutover check matched hashes and counts for 7 versioned facts, 2 batches, 1 snapshot, 2 grants and the duplicate preview alias. Historical cursor page SHA-256 was `9dc501c2b3dbbc17a7b5a74e7c6a88a1f06e05bd8362730a62b365f3136962c9` in this synthetic run. Fresh JWT-authenticated manager and viewer sessions returned the same USD aggregate points, and the viewer’s row request was denied. The test showed two PostgreSQL backend PIDs, one inserted receipt, one replay and unchanged durable facts after a forced reconciliation failure. A restricted runtime connection could import but could not delete staff bindings. A signed unknown subject with matching owner email, wrong audience, expired token and revoked binding were denied.
+
+`+500 + (−500) = 0` in USD minor units. The complete offset pair returned final zero and two contributing lines. The partial offset pair returned unknown net and two contributing lines. An uncovered empty day returned unknown net and zero contributing lines. The 5,000-row boundary load independently reconciled to **85,000 USD minor units**. Local elapsed time was 557 ms for the preview and 1451 ms for preview plus commit. Node user plus system CPU was 515 ms. Total reporting table and index footprint after the test was 4,374,528 bytes. This is loopback capacity evidence. Hosted wake-up latency, statement scheduling under a busy hour across apps, quota behavior and network egress still need measurement. The forecast and rollback sequence are in [Infrastructure and cost](INFRASTRUCTURE-AND-COST.md#connected-release-deployment).
+
+| Remaining prerequisite | Owner and observable acceptance |
+| --- | --- |
+| RetailFlow production feed | RetailFlow owns the source. The reviewed sales list and single-sale detail expose scoped receipts and amounts. The authorized export contract still needs immutable document and line versions, business date per store, currency and minor-unit merchandise values, linked approved returns and explicit completeness. Provide a versioned authorized extract and reconcile one known register close with a later correction before enabling a feed. Keep the owner-selected CSV flow available. |
+| Identity project and provider validation | Identity operator pre-enrolls staff, controls the verified link, disables public and anonymous sign-up, approves provider registrations and tests callbacks and cancellation for the enabled providers on physical devices. Prove an unprovisioned user gains no user row or app grant and revocation stops the next privileged request or replay. |
+| Disclosure and retention | Business owner approves restricted-aggregate disclosure, including small groups and filter differencing, and confirms retention/deletion and support contacts. Verify a restricted viewer cannot infer withheld groups from adjacent periods before production. |
+| PostgreSQL hosting and recovery | Operations owner confirms eligible free capacity, TLS, credentials, secret custody and backup destination. Stage with the runtime grants, restore an encrypted PostgreSQL backup to a clean authorized target and compare old receipts, exact totals and time to reopen. No hosted staging or track run was performed. |
+| Android and iOS | Owner approves app ID, signing custody and the intended distribution and test track. Physical ARM64 install and upgrade, 16 KB runtime, provider callbacks, file picker and accessibility require field evidence. iOS requires Mac/Xcode build and physical-device check. |
+
+After stopping and restarting the task-owned PostgreSQL cluster with `pg_ctl -D .local/connected-pg`, an independent SQL read of the emulator book returned CAD 4,200 over 1 line and USD 6,049 over 7 lines, including the signed offset pair. The persisted filter snapshot recorded USD, November 2 to November 3 exclusive and revision 1. The server log recorded readiness 143 ms after the PostgreSQL start message. This measures a clean local process reopen.
+
+### Promotion status
+
+| Stage | Status |
+| --- | --- |
+| Local | Node, Flutter, PostgreSQL parity and Android emulator checks passed. Test books contain synthetic records. |
+| Hosted staging | Awaiting owner-approved service, database and issuer provisioning, actual free-plan headroom and a protected restore. |
+| Play test track | Awaiting registered permanent app ID, Play App Signing, protected upload signer and install/upgrade evidence. |
+| Production | Awaiting the producer agreement where a feed is used, disclosure policy, retention and support, and field verification. |
+
+### Android ARM64 preview
+
+Built from a clean app-input copy with JDK 21 and `RP_ANDROID_PROFILE=preview` using
+`flutter build appbundle --release --target-platform android-arm64`.
+[Local bundle](../.local/connected-arm64/build/app/outputs/bundle/release/app-release.aab) ·
+[Build input manifest](../.local/connected-arm64/inputs.sha256)
+
+| Inspection | Result |
+| --- | --- |
+| AAB bytes and SHA-256 | 18,546,159 bytes, `cdbbb36ca2647902b80f9d74e2c0b94cf9d443dfe3e36499aa538667617986c1` |
+| Input manifest SHA-256 | `3c7c4f12b9b13c566fd8e5cad040a2c07c8c328439746d1b09b38f7eadffd4bd` |
+| Bundletool 1.18.3 validate and dump manifest | Package `com.gopichandretailapps.retailpulse.dev`, versionCode 1, minSdk 24 and targetSdk 36. Backup disabled and cleartext disabled. INTERNET plus AndroidX signature-only receiver permission. Browser callback restricted to the package-specific scheme and callback host. |
+| NDK 28.2.13676358 ELF inspection and bundle configuration | ARM64 only, `PAGE_ALIGNMENT_16K`. All LOAD segments in libapp and libflutter align to 64 KiB and all libdartjni segments align to 16 KiB. |
+| SDK inventory | Flutter app and engine, file selector, secure storage, GoTrue Auth transport, Flutter Web Auth 2 with AndroidX Browser and supporting AndroidX libraries. The Flutter and npm lockfiles record versions. |
+| JDK 21 jarsigner and keytool | Signature verified with the existing Android Debug signer. SHA-256 fingerprint `AD:DE:D3:51:38:B7:CF:0C:0F:13:2D:91:C2:62:E6:7B:F2:A7:65:26:3C:73:DC:1D:1D:02:70:96:EB:B5:C7:3F`. Self-signed and untimestamped. |
+| Device status | The x86_64 emulator installs the debug integration APK. The ARM64 bundle is a debug-signed preview with no production origin. Release install, real ARM64 16 KB execution, track upgrade, and provider callback require owner-controlled hardware and release configuration. |
+
 ## V7 release inputs and Play handoff (2026-11-29)
 
 The selected checkout is RetailPulse Mobile. Fetched `origin/main` at

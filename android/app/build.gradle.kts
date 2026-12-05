@@ -55,6 +55,19 @@ if (signedRelease) {
     if (defines.filter { it.startsWith("RP_API_BASE=") } != listOf("RP_API_BASE=$approved")) {
         throw GradleException("Pass exactly one RP_API_BASE matching RP_ANDROID_API_ORIGIN.")
     }
+    if (profile == "store") {
+        val authOrigin = defines.singleOrNull { it.startsWith("RP_AUTH_ORIGIN=") }?.substringAfter('=')
+        val authKey = defines.singleOrNull { it.startsWith("RP_AUTH_PUBLISHABLE_KEY=") }?.substringAfter('=')
+        val providers = defines.singleOrNull { it.startsWith("RP_AUTH_PROVIDERS=") }
+            ?.substringAfter('=')?.split(',').orEmpty()
+        val callback = defines.filter { it.startsWith("RP_AUTH_CALLBACK_SCHEME=") }
+        if (authOrigin == null || !Regex("https://[a-z0-9]+[.]supabase[.]co").matches(authOrigin) ||
+            authKey?.startsWith("sb_publishable_") != true || providers.isEmpty() ||
+            providers.toSet().size != providers.size ||
+            providers.any { it !in setOf("google", "azure", "apple", "facebook") } ||
+            callback != listOf("RP_AUTH_CALLBACK_SCHEME=$releasePackage.auth")
+        ) throw GradleException("RetailPulse store requires a canonical issuer, publishable key, enabled providers, and the package callback.")
+    }
     val testCertificates = defines.filter { it.startsWith("RP_REHEARSAL_CERT=") }
     if (profile == "store" && testCertificates.isNotEmpty() || testCertificates.size > 1) {
         throw GradleException("The rehearsal certificate is only supported in a rehearsal build.")

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { audit, type Clock } from "../audit.ts"
 import { addDays, localDays } from "../dates.ts"
-import { type Database, one, run, transact } from "../db.ts"
+import { type Database, lockBusiness, many, one, run, transact } from "../db.ts"
 import { allow, Failure } from "../failure.ts"
 import { readableLocation, requireRole } from "../identity/access.ts"
 import type { Principal } from "../identity/sessions.ts"
@@ -82,10 +82,10 @@ function countsOf(classified: Classified): Counts {
   }
 }
 
-export function previewImport(db: Database, principal: Principal, input: PreviewInput, now: Clock) {
+export async function previewImport(db: Database, principal: Principal, input: PreviewInput, now: Clock) {
   requireRole(principal, "owner")
-  const location = readableLocation(db, principal, input.locationId)
-  const source = one(
+  const location = await readableLocation(db, principal, input.locationId)
+  const source = await one(
     db,
     "SELECT 1 FROM data_source WHERE id = ? AND business_id = ?",
     input.sourceId,
@@ -107,9 +107,10 @@ export function previewImport(db: Database, principal: Principal, input: Preview
     locationId: location.id,
     ...coverage,
   }
-  const already = findSameFile(db, context, fileSha256, rawFileSha256)
+  await lockBusiness(db, principal.businessId)
+  const already = await findSameFile(db, context, fileSha256, rawFileSha256)
   if (already) checkDeclaration(already, declaration)
-  const classified = classify(db, context, parsed.lines)
+  const classified = await classify(db, context, parsed.lines)
   const rejections: RowRejection[] = [...parsed.rejections, ...classified.rejections].sort(
     (a, b) => a.rowNumber - b.rowNumber,
   )
@@ -118,8 +119,12 @@ export function previewImport(db: Database, principal: Principal, input: Preview
   const at = now()
   const previewId = randomUUID()
   const expiresAt = new Date(at.getTime() + previewTtlMs).toISOString()
-  run(db, "DELETE FROM import_preview WHERE expires_at < ?", new Date(at.getTime() - 86_400_000).toISOString())
-  run(
+  await run(
+    db,
+    "DELETE FROM import_preview WHERE expires_at < ?",
+    new Date(at.getTime() - 86_400_000).toISOString(),
+  )
+  await run(
     db,
     `INSERT INTO import_preview (id, business_id, source_id, location_id, created_by, file_sha256, schema_version,
      coverage_from, coverage_to_exclusive, includes_returns, lines_json, signature, counts_json, expected_json,
@@ -238,13 +243,13 @@ const batchColumns =
   "complete_coverage, includes_returns, counts_json, " +
   "totals_json, committed_at"
 
-function findSameFile(
+async function findSameFile(
   db: Database,
   scope: Pick<ImportContext, "businessId" | "sourceId" | "locationId">,
   fileSha256: string,
   rawFileSha256: string | null,
 ) {
-  return one<BatchRow>(
+  return await one<BatchRow>(
     db,
     `SELECT ${batchColumns} FROM import_batch WHERE business_id = ? AND source_id = ? AND location_id = ?
      AND file_sha256 IN (?, ?) ORDER BY file_sha256 = ? DESC LIMIT 1`,
@@ -257,66 +262,72 @@ function findSameFile(
   )
 }
 
-function insertFacts(
+async function insertFacts(
   db: Database,
   context: ImportContext,
   batchId: string,
   revision: number,
   classified: Classified,
 ) {
-  const corrected = new Set(classified.corrections)
-  const lines = [...classified.accepted, ...classified.corrections].sort((a, b) => a.rowNumber - b.rowNumber)
-  for (const line of lines) {
-    if (corrected.has(line)) {
-      run(
-        db,
-        `UPDATE sales_fact SET superseded_revision = ? WHERE business_id = ? AND source_id = ? AND document_ref = ?
-         AND line_ref = ? AND superseded_revision IS NULL`,
-        revision,
-        context.businessId,
-        context.sourceId,
-        line.documentRef,
-        line.lineRef,
-      )
-    }
-    run(
+  for (let offset = 0; offset < classified.corrections.length; offset += 200) {
+    const corrections = classified.corrections.slice(offset, offset + 200)
+    await run(
       db,
-      `INSERT INTO sales_fact (business_id, source_id, location_id, batch_id, document_ref, document_revision, line_ref,
-       kind, original_document_ref, original_line_ref, sku, business_date, currency, net_minor, revision)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      "UPDATE sales_fact SET superseded_revision = ? WHERE business_id = ? AND source_id = ? " +
+        "AND superseded_revision IS NULL AND (document_ref, line_ref) IN (" +
+        corrections.map(() => "(?,?)").join(",") +
+        ")",
+      revision,
       context.businessId,
       context.sourceId,
-      context.locationId,
-      batchId,
-      line.documentRef,
-      line.documentRevision,
-      line.lineRef,
-      line.kind,
-      line.originalDocumentRef,
-      line.originalLineRef,
-      line.sku,
-      line.businessDate,
-      line.currency,
-      line.netMinor,
-      revision,
+      ...corrections.flatMap((line) => [line.documentRef, line.lineRef]),
+    )
+  }
+  const lines = [...classified.accepted, ...classified.corrections].sort((a, b) => a.rowNumber - b.rowNumber)
+  for (let offset = 0; offset < lines.length; offset += 100) {
+    const slice = lines.slice(offset, offset + 100)
+    await run(
+      db,
+      "INSERT INTO sales_fact (business_id, source_id, location_id, batch_id, document_ref, document_revision, line_ref, " +
+        "kind, original_document_ref, original_line_ref, sku, business_date, currency, net_minor, revision) VALUES " +
+        slice.map(() => "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").join(","),
+      ...slice.flatMap((line) => [
+        context.businessId,
+        context.sourceId,
+        context.locationId,
+        batchId,
+        line.documentRef,
+        line.documentRevision,
+        line.lineRef,
+        line.kind,
+        line.originalDocumentRef,
+        line.originalLineRef,
+        line.sku,
+        line.businessDate,
+        line.currency,
+        line.netMinor,
+        revision,
+      ]),
     )
   }
 }
 
-function reconcile(db: Database, batchId: string, expectedJson: string) {
+async function reconcile(db: Database, batchId: string, expectedJson: string) {
   const canonical = (totals: Total[]) => totals.map((t) => `${t.currency}:${t.lines}:${t.netMinor}`).join("|")
-  const actual = db
-    .prepare(
-      `SELECT currency, count(*) AS lines, sum(net_minor) AS netMinor FROM sales_fact WHERE batch_id = ?
-       GROUP BY currency ORDER BY currency`,
-    )
-    .all(batchId) as Total[]
+  const actual = await many<Total>(
+    db,
+    `SELECT currency, count(*) AS lines, sum(net_minor) AS "netMinor" FROM sales_fact WHERE batch_id = ? GROUP BY currency ORDER BY currency`,
+    batchId,
+  )
   if (canonical(actual) !== canonical(JSON.parse(expectedJson) as Total[])) throw new ReconciliationError()
 }
 
-function commitLocked(db: Database, principal: Principal, previewId: string, now: Clock): Receipt {
+type ReceiptAlias = { batch_id: string; file_sha256: string }
+
+async function commitLocked(db: Database, principal: Principal, previewId: string, now: Clock): Promise<Receipt> {
   const businessId = principal.businessId
-  const replay = one<BatchRow>(
+  await lockBusiness(db, businessId)
+  const replay = await one<BatchRow>(
     db,
     `SELECT ${batchColumns} FROM import_batch WHERE preview_id = ? AND business_id = ? AND committed_by = ?`,
     previewId,
@@ -324,10 +335,27 @@ function commitLocked(db: Database, principal: Principal, previewId: string, now
     principal.personId,
   )
   if (replay) {
-    readableLocation(db, principal, replay.location_id)
+    await readableLocation(db, principal, replay.location_id)
     return receipt(replay, true)
   }
-  const preview = one<PreviewRow>(
+  const alias = await one<ReceiptAlias>(
+    db,
+    "SELECT preview_id, batch_id, file_sha256 FROM import_receipt_alias WHERE preview_id = ? AND person_id = ?",
+    previewId,
+    principal.personId,
+  )
+  if (alias) {
+    const batch = await one<BatchRow>(
+      db,
+      `SELECT ${batchColumns} FROM import_batch WHERE id = ? AND business_id = ?`,
+      alias.batch_id,
+      businessId,
+    )
+    allow(batch, 404, "PREVIEW_UNAVAILABLE")
+    await readableLocation(db, principal, batch.location_id)
+    return receipt(batch, true, alias.file_sha256)
+  }
+  const preview = await one<PreviewRow>(
     db,
     "SELECT * FROM import_preview WHERE id = ? AND business_id = ? AND created_by = ?",
     previewId,
@@ -338,7 +366,7 @@ function commitLocked(db: Database, principal: Principal, previewId: string, now
   allow(preview.expires_at > now().toISOString(), 410, "PREVIEW_EXPIRED")
   // V1 pending previews lack the evidence needed for the current confirmation.
   allow(preview.blocked_days_json !== null, 409, "PREVIEW_STALE")
-  readableLocation(db, principal, preview.location_id)
+  await readableLocation(db, principal, preview.location_id)
   const context: ImportContext = {
     businessId,
     sourceId: preview.source_id,
@@ -346,18 +374,26 @@ function commitLocked(db: Database, principal: Principal, previewId: string, now
     coverageFrom: preview.coverage_from,
     coverageToExclusive: preview.coverage_to_exclusive,
   }
-  const sameFile = findSameFile(db, context, preview.file_sha256, preview.raw_file_sha256)
+  const sameFile = await findSameFile(db, context, preview.file_sha256, preview.raw_file_sha256)
   if (sameFile) {
     checkDeclaration(sameFile, declarationOf(preview))
+    await run(
+      db,
+      "INSERT INTO import_receipt_alias (preview_id, batch_id, person_id, file_sha256) VALUES (?,?,?,?)",
+      previewId,
+      sameFile.id,
+      principal.personId,
+      preview.file_sha256,
+    )
     return receipt(sameFile, true, preview.file_sha256)
   }
-  const classified = classify(db, context, JSON.parse(preview.lines_json) as SalesLine[])
+  const classified = await classify(db, context, JSON.parse(preview.lines_json) as SalesLine[])
   allow(signatureOf(classified) === preview.signature, 409, "PREVIEW_STALE")
   const prior =
-    one<{ r: number }>(db, "SELECT current_revision AS r FROM business WHERE id = ?", businessId)?.r ?? 0
+    (await one<{ r: number }>(db, "SELECT current_revision AS r FROM business WHERE id = ?", businessId))?.r ?? 0
   const revision = prior + 1
   const batchId = randomUUID()
-  run(
+  await run(
     db,
     `INSERT INTO import_batch (id, business_id, source_id, location_id, preview_id, file_sha256, schema_version,
      coverage_from, coverage_to_exclusive, includes_returns, counts_json, totals_json, revision, committed_by,
@@ -380,9 +416,9 @@ function commitLocked(db: Database, principal: Principal, previewId: string, now
     preview.complete_coverage,
     preview.blocked_days_json,
   )
-  insertFacts(db, context, batchId, revision, classified)
-  reconcile(db, batchId, preview.expected_json)
-  const advanced = run(
+  await insertFacts(db, context, batchId, revision, classified)
+  await reconcile(db, batchId, preview.expected_json)
+  const advanced = await run(
     db,
     "UPDATE business SET current_revision = ? WHERE id = ? AND current_revision = ?",
     revision,
@@ -390,12 +426,12 @@ function commitLocked(db: Database, principal: Principal, previewId: string, now
     prior,
   )
   allow(advanced.changes === 1, 409, "REVISION_CONFLICT")
-  audit(
+  await audit(
     db,
     { businessId, actorId: principal.personId, action: "import.commit", target: batchId, result: "ok" },
     now,
   )
-  const committed = one<BatchRow>(db, `SELECT ${batchColumns} FROM import_batch WHERE id = ?`, batchId)
+  const committed = await one<BatchRow>(db, `SELECT ${batchColumns} FROM import_batch WHERE id = ?`, batchId)
   allow(committed, 500, "COMMIT_UNREADABLE")
   return receipt(committed, false)
 }
@@ -404,13 +440,18 @@ function commitLocked(db: Database, principal: Principal, previewId: string, now
  * Commits a previewed batch atomically: facts, coverage, reconciliation and the visible revision change
  * together. Any failure leaves the previous snapshot visible. Repeating the commit returns the receipt.
  */
-export function commitImport(db: Database, principal: Principal, previewId: string, now: Clock): Receipt {
+export async function commitImport(
+  db: Database,
+  principal: Principal,
+  previewId: string,
+  now: Clock,
+): Promise<Receipt> {
   requireRole(principal, "owner")
   try {
-    return transact(db, () => commitLocked(db, principal, previewId, now))
+    return await transact(db, async () => await commitLocked(db, principal, previewId, now))
   } catch (error) {
     if (!(error instanceof ReconciliationError)) throw error
-    audit(
+    await audit(
       db,
       {
         businessId: principal.businessId,

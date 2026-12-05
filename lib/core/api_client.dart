@@ -49,12 +49,14 @@ class ApiClient {
   ApiClient({
     required this.base,
     required this.client,
+    this.onAccessDenied,
     this.timeout = const Duration(seconds: 15),
   });
 
   final Uri base;
   final Duration timeout;
   final http.Client client;
+  final void Function(String token)? onAccessDenied;
 
   Future<Object?> send(
     String method,
@@ -69,10 +71,7 @@ class ApiClient {
       if (!transportAbort.isCompleted) transportAbort.complete();
     }
 
-    final uri = base.replace(
-      path: path,
-      queryParameters: query == null || query.isEmpty ? null : query,
-    );
+    final uri = base.replace(path: path, queryParameters: query == null || query.isEmpty ? null : query);
     final request = http.AbortableRequest(method, uri, abortTrigger: transportAbort.future)
       ..headers['accept'] = 'application/json';
     if (token != null) request.headers['authorization'] = 'Bearer $token';
@@ -90,6 +89,9 @@ class ApiClient {
       final response = client.send(request).then(http.Response.fromStream);
       final first = cancelSignal == null ? response : Future.any([response, cancelSignal]);
       return _decode(await first.timeout(timeout));
+    } on ServiceRejected catch (failure) {
+      if (token != null && failure.code == "ACCESS_NOT_PROVISIONED") onAccessDenied?.call(token);
+      rethrow;
     } on TimeoutException {
       stopTransport();
       throw const ServiceTimedOut();

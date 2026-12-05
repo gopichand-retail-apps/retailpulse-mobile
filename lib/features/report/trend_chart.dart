@@ -13,11 +13,18 @@ import 'report_models.dart';
 /// Daily bars with a textual summary. Outlined bars show provisional amounts,
 /// diamonds show partial days with unknown net and circles show missing days.
 class TrendChart extends ConsumerStatefulWidget {
-  const TrendChart({super.key, required this.series, required this.fromLocal, required this.through});
+  const TrendChart({
+    super.key,
+    required this.series,
+    required this.fromLocal,
+    required this.through,
+    this.onFilterDay,
+  });
 
   final CurrencySeries series;
   final String fromLocal;
   final String through;
+  final ValueChanged<String>? onFilterDay;
 
   @override
   ConsumerState<TrendChart> createState() => _TrendChartState();
@@ -33,7 +40,8 @@ class _TrendChartState extends ConsumerState<TrendChart> {
     setState(() => _selected = index.clamp(0, _points.length - 1));
   }
 
-  String _valueText(CopyCatalog copy, SeriesPoint point) => pointValueText(copy, point, widget.series.currency);
+  String _valueText(CopyCatalog copy, SeriesPoint point) =>
+      pointValueText(copy, point, widget.series.currency);
 
   String _summary(CopyCatalog copy) {
     final known = _points.where((p) => p.valueMinor != null).toList();
@@ -113,6 +121,7 @@ class _TrendChartState extends ConsumerState<TrendChart> {
                 height: 160,
                 width: double.infinity,
                 child: CustomPaint(
+                  key: const ValueKey("daily-sales-plot"),
                   painter: _BarsPainter(
                     points: _points,
                     selected: selected,
@@ -130,6 +139,11 @@ class _TrendChartState extends ConsumerState<TrendChart> {
           Padding(
             padding: const EdgeInsets.only(top: Space.s),
             child: Text(selectedText, style: const TextStyle(fontFeatures: tabularFigures)),
+          ),
+        if (selected != null && widget.onFilterDay != null)
+          TextButton(
+            onPressed: () => widget.onFilterDay!(_points[selected].start),
+            child: Text(copy.text('chart.filterDay')),
           ),
       ],
     );

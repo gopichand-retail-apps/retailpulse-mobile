@@ -7,9 +7,10 @@ export type Config = {
   host: "127.0.0.1"
 }
 
-export type ServiceConfig = {
-  environment: "production" | "rehearsal"
-  databasePath: string
+export type ServiceConfig = (
+  | { environment: "production"; postgresUrl: string; issuer: string }
+  | { environment: "rehearsal"; databasePath: string }
+) & {
   origin: URL
   host: "0.0.0.0" | "127.0.0.1"
   port: number
@@ -37,7 +38,7 @@ export function loadServiceConfig(env: Record<string, string | undefined>): Serv
     throw new Error("RETAILPULSE_ORIGIN must be a canonical HTTPS origin for the selected profile.")
   }
   const databasePath = env.RETAILPULSE_DB ?? ""
-  if (!isAbsolute(databasePath) || !databasePath.endsWith(".sqlite")) {
+  if (environment === "rehearsal" && (!isAbsolute(databasePath) || !databasePath.endsWith(".sqlite"))) {
     throw new Error("RETAILPULSE_DB must be an absolute .sqlite path on the service volume.")
   }
   const certificatePath = env.RETAILPULSE_TLS_CERT ?? ""
@@ -45,15 +46,31 @@ export function loadServiceConfig(env: Record<string, string | undefined>): Serv
   if (!isAbsolute(certificatePath) || !isAbsolute(keyPath)) {
     throw new Error("RETAILPULSE_TLS_CERT and RETAILPULSE_TLS_KEY must be absolute paths.")
   }
-  return {
-    environment,
-    databasePath,
+  const transport = {
     origin,
     host: environment === "rehearsal" ? "127.0.0.1" : "0.0.0.0",
     port,
     certificatePath,
     keyPath,
+  } as const
+  if (environment === "rehearsal") return { ...transport, environment, databasePath }
+  const postgresUrl = env.RETAILPULSE_PG_URL
+  if (!postgresUrl || databasePath || env.RETAILPULSE_IT_POSTGRES_URL) {
+    throw new Error("Production requires RETAILPULSE_PG_URL and accepts no SQLite or IT database setting.")
   }
+  return { ...transport, environment, postgresUrl, issuer: parseIssuer(env.RETAILPULSE_AUTH_ISSUER) }
+}
+
+export function parseIssuer(value: string | undefined) {
+  const url = URL.parse(value ?? "")
+  if (
+    url?.protocol !== "https:" ||
+    !/^[a-z0-9]+\.supabase\.co$/.test(url.hostname) ||
+    value !== `${url.origin}/auth/v1`
+  ) {
+    throw new Error("RETAILPULSE_AUTH_ISSUER must be the canonical Supabase HTTPS issuer ending in /auth/v1.")
+  }
+  return value
 }
 
 /**

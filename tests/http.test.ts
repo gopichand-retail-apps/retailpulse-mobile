@@ -79,7 +79,7 @@ describe("loopback reporting API", () => {
   test("reports liveness and schema readiness", async () => {
     assert.equal((await call("GET", "/healthz")).status, 200)
     const ready = await call("GET", "/readyz")
-    assert.deepEqual([ready.status, ready.body.schemaVersion], [200, 2])
+    assert.deepEqual([ready.status, ready.body.schemaVersion], [200, 4])
   })
 
   test("returns a sanitized error envelope with a correlation ID", async () => {

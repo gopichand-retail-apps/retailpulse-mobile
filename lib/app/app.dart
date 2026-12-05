@@ -24,7 +24,7 @@ class RetailPulseApp extends ConsumerWidget {
       final prior = previous?.value;
       if (prior == null || !next.hasValue) return;
       final active = next.value;
-      if (active == null || active.token != prior.token || !prior.scope.hasSameAccessAs(active.scope)) {
+      if (active == null || active.loginKey != prior.loginKey || !prior.scope.hasSameAccessAs(active.scope)) {
         _navigator.currentState?.popUntil((route) => route.isFirst);
       }
     });
@@ -53,7 +53,7 @@ class _SessionGate extends ConsumerWidget {
         .when(
           data: (session) => session == null
               ? SignInPage(synthetic: synthetic)
-              : OverviewPage(key: ValueKey(session.token), scope: session.scope),
+              : OverviewPage(key: ValueKey(session.loginKey), scope: session.scope),
           error: (error, _) => Scaffold(
             appBar: AppBar(title: Text(copy.text('app.title'))),
             body: SafeArea(

@@ -12,9 +12,12 @@ import 'trend_chart.dart';
 /// readers as a single sentence. Narrow widths or large text switch to labeled
 /// rows instead of columns, so nothing scrolls horizontally.
 class PointsTable extends ConsumerWidget {
-  const PointsTable({super.key, required this.series});
+  const PointsTable({super.key, required this.series, this.onFilterDay});
 
   final CurrencySeries series;
+  final ValueChanged<String>? onFilterDay;
+
+  VoidCallback? _action(SeriesPoint point) => onFilterDay == null ? null : () => onFilterDay!(point.start);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -35,6 +38,9 @@ class PointsTable extends ConsumerWidget {
             for (final point in series.points)
               Semantics(
                 container: true,
+                button: onFilterDay != null,
+                onTap: _action(point),
+                hint: onFilterDay == null ? null : copy.text("chart.filterDay"),
                 excludeSemantics: true,
                 label: copy.text('table.rowLabel', {
                   'date': point.start,
@@ -42,9 +48,12 @@ class PointsTable extends ConsumerWidget {
                   'lines': copy.plural('metric.lines', point.contributors),
                   'coverage': coverageText(copy, point.coverage),
                 }),
-                child: compact
-                    ? _CompactRow(copy: copy, point: point, currency: series.currency)
-                    : _WideRow(copy: copy, point: point, currency: series.currency),
+                child: InkWell(
+                  onTap: _action(point),
+                  child: compact
+                      ? _CompactRow(copy: copy, point: point, currency: series.currency)
+                      : _WideRow(copy: copy, point: point, currency: series.currency),
+                ),
               ),
           ],
         );
@@ -68,8 +77,14 @@ class _HeaderRow extends StatelessWidget {
         child: Row(
           children: [
             Expanded(flex: 3, child: Text(copy.text('table.date'), style: style)),
-            Expanded(flex: 3, child: Text(copy.text('table.value'), style: style, textAlign: TextAlign.end)),
-            Expanded(flex: 2, child: Text(copy.text('table.lines'), style: style, textAlign: TextAlign.end)),
+            Expanded(
+              flex: 3,
+              child: Text(copy.text('table.value'), style: style, textAlign: TextAlign.end),
+            ),
+            Expanded(
+              flex: 2,
+              child: Text(copy.text('table.lines'), style: style, textAlign: TextAlign.end),
+            ),
             const SizedBox(width: Space.m),
             Expanded(flex: 3, child: Text(copy.text('table.coverage'), style: style)),
           ],
@@ -97,7 +112,10 @@ class _WideRow extends StatelessWidget {
             flex: 3,
             child: Text(pointValueText(copy, point, currency), style: _numbers, textAlign: TextAlign.end),
           ),
-          Expanded(flex: 2, child: Text('${point.contributors}', style: _numbers, textAlign: TextAlign.end)),
+          Expanded(
+            flex: 2,
+            child: Text('${point.contributors}', style: _numbers, textAlign: TextAlign.end),
+          ),
           const SizedBox(width: Space.m),
           Expanded(
             flex: 3,

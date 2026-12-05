@@ -16,6 +16,9 @@ Status as of 2026-11-29 · slice RP-A and V7 release rehearsal. Terms follow the
 9. [Support matrix](#9-support-matrix)
 10. [Capability status](#10-capability-status)
 11. [Limits and extension rules](#11-limits-and-extension-rules)
+12. [Connected release path](#12-connected-release-path)
+13. [Use cases and independent checks](#13-use-cases-and-independent-checks)
+14. [Trace a source line](#14-trace-a-source-line)
 
 ## 1. Scope and boundaries
 
@@ -33,11 +36,10 @@ The job is to explain a reported net sales number down to the permitted source l
   employee authorization, uses UTC day windows, and reports a percentage at a zero baseline. The specification
   says those cannot be reused as business-local or comparable metrics, and the owner forbade changes to the ten
   existing apps.
-- The modernization contracts C-07 (sale/return posting) and C-09 (reporting read) are *proposed*. No
-  cross-app feed exists.
+- The modernization contracts C-07 (sale/return posting) and C-09 (reporting read) are proposed. The approved import contract is the versioned CSV.
 
 **Chosen boundary.** This repository has its own small reporting service ([ADR 001](adr/001-reporting-service.md)).
-It uses Node ESM, SQLite and one coordinated writer. It sits behind authentication, accepts only owner-imported
+The Node ESM API uses SQLite for loopback IT and PostgreSQL for the connected release. Writes serialize by business revision. It sits behind authentication, accepts only owner-imported
 exports, and owns only metric definitions, imported facts, coverage and snapshots. It never writes to orders,
 sales, stock, support or time systems.
 
@@ -53,12 +55,12 @@ flowchart LR
     Copy["retailpulse.model.json<br/>CopyCatalog"] --- UI
   end
   Api -- "HTTP debug loopback or profile-specific HTTPS" --> Http
-  subgraph Service["Reporting service · one instance per private volume"]
+  subgraph Service["Reporting service"]
     Http["http.ts<br/>Host/Origin, limits, envelope"] --> Routes["routes.ts"]
     Routes --> Identity["identity/*"]
     Routes --> Ingest["ingest/*"]
     Routes --> Reporting["reporting/*"]
-    Identity & Ingest & Reporting --> DB[("SQLite WAL<br/>one writer")]
+    Identity & Ingest & Reporting --> DB[("SQLite IT or PostgreSQL release")]
   end
 ```
 
@@ -73,7 +75,7 @@ flowchart LR
 | ISO code money display (`USD 60.49`) | Locale symbol (`$60.49`) | In English, `intl` renders CAD as `$`, which is ambiguous beside USD. |
 | Bars drawn with `CustomPainter` | Chart package | One small, legitimate chart need. Shapes differ by coverage, so color is not the only signal. |
 | Server-side aggregation; the client never sums money | Client totals | The server owns money. The client formats integer minor units only. |
-| Single Node HTTPS service on a dedicated host | Managed PostgreSQL with a separate API or Worker | Keeps transaction, replay and snapshot behavior on the proven SQLite engine. Use a persistent private local volume. Linux staging, host capacity and renewal await field verification. |
+| Node HTTPS API with an explicit PostgreSQL release profile | SQLite on a private volume for rehearsal | A shared domain implementation and a transaction-pinned writer preserve receipts and past revisions when changing engines. |
 
 ## 4. Module map
 
@@ -118,12 +120,12 @@ backlog.
 sequenceDiagram
   participant O as Owner app
   participant S as Service
-  participant D as SQLite
+  participant D as Reporting book
   O->>S: POST /v1/imports/previews (csv, coverage)
   S->>D: classify against committed facts (read)
   S-->>O: counts, totals, rejections, previewId
   O->>S: POST /v1/imports/previews/{id}/commit
-  S->>D: BEGIN IMMEDIATE · reclassify · insert batch + facts · reconcile totals · advance revision · COMMIT
+  S->>D: Lock revision, classify, write batch and facts, reconcile totals, commit
   S-->>O: receipt (201), or the original receipt on repeat (200)
   participant M as Manager app
   M->>S: GET /v1/reports/net_sales/series
@@ -168,7 +170,7 @@ coverage and totals apply to the report period displayed at the top of the overv
 
 **Server controls.**
 
-- Deny by default. Only `/healthz`, `/readyz` and `POST /v1/sessions` are anonymous.
+- Deny by default. Health and readiness are anonymous. IT and rehearsal also expose the synthetic password sign-in route.
 - The development entry point accepts only a loopback `Host` on its bound port. The HTTPS entry point accepts
   the configured authority with TLS 1.2 or later and checks the certificate hostname and dates at startup.
   Both entry points reject browser origins and cross-site fetch requests.
@@ -195,13 +197,14 @@ coverage and totals apply to the report period displayed at the top of the overv
 
 | Data | Destination | Purpose | Trigger | Retention | Deletion |
 | --- | --- | --- | --- | --- | --- |
-| Login, password | Configured reporting service | Sign-in | Person submits the form | Password is never stored on the device | n/a |
-| Session token | Device secure storage | Stay signed in | Successful sign-in | Until sign-out or expiry (12 h absolute, 60 min idle) | Sign-out, 401, uninstall |
+| Synthetic login and password | Loopback API | IT sign-in | Submit the form | The device holds no password | n/a |
+| Issuer session | Approved issuer, system browser and reporting API | Connected sign-in | Select configured provider | The refresh credential stays in device secure storage until revoked or removed | Sign-out clears the local credential and revokes its issuer refresh session |
+| Session token | Device secure storage | Stay signed in | Successful sign-in | Until sign-out or expiry (12 h absolute, 60 min idle) | Sign-out or confirmed session denial |
 | Picked CSV contents | Configured reporting service | Preview and import | Owner picks a file and presses Preview | The raw file is parsed in memory. The normalized preview expires in 15 min and is removed opportunistically. Accepted lines remain as facts. | Owner-approved retention and data-request handling pending |
 
-There is no analytics, telemetry, crash reporting or third-party egress.
+The connected client uses a system browser for sign-in. It contacts the configured Supabase Auth issuer and the selected identity provider. The API checks the issuer’s public signing keys and connects to the private PostgreSQL runtime endpoint. The client includes no advertising, analytics or crash-reporting SDK.
 
-Service backup uses a consistent online SQLite snapshot followed by authenticated AES-256-GCM encryption.
+SQLite backup uses a consistent online snapshot followed by authenticated AES-256-GCM encryption.
 Restore validates in private temporary storage, clears sessions and publishes to a fresh database path.
 Fact and receipt identifiers, the active revision, grants and historical snapshot lineage are retained.
 The operator reconciles changes newer than the backup before opening the restored book to clients.
@@ -267,3 +270,88 @@ device). It is online-only in RP-A.
 - **Never** sum money on the client. Never show a numeric zero without complete coverage. Never broaden a
   snapshot's scope from a cursor.
 - **Schema changes** go into a new migration entry. Never edit version 1.
+
+
+## 12. Connected release path
+
+```mermaid
+flowchart LR
+    Picker["System file picker"] --> App["Flutter and Riverpod"]
+    App --> Browser["System browser with PKCE"]
+    Browser --> Issuer["Supabase Auth and configured IdP"]
+    Browser --> App
+    App -->|"HTTPS bearer and v1 API"| API["Node reporting API"]
+    API -->|"Verify asymmetric keys and claims"| Issuer
+    API -->|"Pinned transaction and current grants"| PG[("Private PostgreSQL")]
+    Source["Authorized sales and returns export"] --> Picker
+    IT["Loopback IT API"] --> SQLite[("Isolated SQLite file")]
+    SQLite -->|"Verified copy into empty target"| PG
+```
+
+- The reporting API owns scope, publication, audit and report math. Native builds carry the issuer, public key, providers, callback scheme and API origin. The database URL and certificate key belong to the service. IT passwords and the connected issuer credential use different Keystore or Keychain keys. Token rotation keeps one login binding, which preserves the active import or report during a same-account refresh.
+- PostgreSQL checks out one connection for the request. It sets business and actor context transaction-locally after authentication. Every query that reads or mutates business data checks scope in the domain module. The runtime role can read the required identity columns and mutate reporting tables. It cannot enroll identities, change schema or read legacy password hashes. The migration role applies the shared schema and owns the transfer. [Connection and transaction](../server/postgres.ts) · [Runtime grants](../deploy/postgres-roles.sql)
+- The business row is the serialization point. A single version counter spans the business’s currencies, stores and import sources, so publishing each namespace uses the same lock order. The commit re-reads the immutable preview, checks current scope, reclassifies against committed facts and reconciles counts and currency totals before advancing the revision. Bounded queries fetch matching source keys and insert facts in chunks. A rollback leaves the batch, facts and business revision consistent. [Import](../server/ingest/imports.ts) · [Classifier](../server/ingest/classify.ts)
+- The receipt alias persists a confirmed duplicate preview’s actor, file hash and original batch ID. Replaying after confirmation returns the same batch; it checks current permission and does not need the expiring preview. A legacy receipt preserved its existing preview key. Same bytes with changed coverage or returns declarations produce a conflict. [Schema](../server/migrate.ts)
+- Snapshot metadata freezes a business revision and formula version, site, period and optional currency. Page cursors carry business date and stable fact row ID and are authenticated with the existing 32-byte database key. The copy preserves the key, snapshot IDs and row IDs, so an unexpired cursor works after a fresh authorized sign-in. The service checks role, grant, snapshot owner and expiry on each page. [Report and rows](../server/reporting/net-sales.ts) · [Cursor](../server/reporting/cursor.ts)
+- The release uses the same API paths and string IDs as IT. In production any browser/provider email is ignored for authorization. A literal issuer and verified subject map to one existing person. Each request reads the current person status and role, then checks the relevant location grant. The sign-in and member creation endpoints are available in IT. Release enrollment runs through the operator’s verified binding. [Identity verifier](../server/identity/issuer.ts) · [Routes](../server/routes.ts)
+
+```mermaid
+sequenceDiagram
+  actor Staff
+  participant Flutter
+  participant Issuer as Supabase Auth
+  participant API as Reporting API
+  participant DB as PostgreSQL
+  Staff->>Flutter: Choose enabled provider
+  Flutter->>Issuer: System browser and PKCE challenge
+  Issuer-->>Flutter: App-specific callback with code
+  Flutter->>Issuer: Exchange code with verifier
+  Flutter->>API: GET /v1/scope with access token
+  API->>DB: Read active issuer-subject binding and grants
+  API-->>Flutter: Scope
+  Flutter->>Flutter: Store refresh credential after access check
+  Flutter->>API: Series or next page with current bearer
+  API->>DB: Check grant and snapshot revision on pinned connection
+  API-->>Flutter: Scoped amount or permitted rows
+```
+
+```mermaid
+sequenceDiagram
+  actor Operator
+  participant Source as SQLite backup copy
+  participant Target as Empty PostgreSQL book
+  participant API
+  Operator->>Source: Restore, verify and upgrade schema
+  Operator->>Target: Apply schema with migration role
+  Operator->>Target: Copy rows and key in one transaction
+  Target-->>Operator: Counts, canonical hashes and per-store currency totals
+  Operator->>API: Open with a fresh enrolled manager
+  API->>Target: Check old snapshot and cursor
+  Target-->>API: Historical rows at the original revision
+  Operator->>API: Retry acknowledged file with original receipt key
+  API-->>Operator: Original receipt after current grant check
+```
+
+## 13. Use cases and independent checks
+
+The app has a session gate and one overview. The period bar and tune icon both open the filter sheet. Its date controls open native Material date dialogs. The owner can enter import through the **More actions** menu or the empty-book action. The import back arrow cancels the local preview. **View report** returns directly to the committed location and dates. **More actions** also offers refresh and sign-out. A drill-down opens a pushed screen with a load-more footer and a fresh-report action on expiry. There are no dashboard tabs.
+
+| Actor and prerequisites | Screen or command path | Data and outcome | Independent check |
+| --- | --- | --- | --- |
+| Operator with an empty loopback book | **tools/operator.ts it-setup** or **bootstrap** with owner specification | One business, source, initial store and owner. Repeated bootstrap refuses an existing book. | Open the SQLite file with another connection and check IDs and grants. [Identity tests](../tests/identity.test.ts) |
+| Release operator with verified pre-enrolled staff | **tools/postgres-transfer.ts link** with protected token proof and immutable staff ID | Active binding between issuer and subject and the person’s existing business role. No approval from profile metadata or email similarity. | A signed unknown subject with the owner’s email gets 403. Revoke the binding and a repeat import request gets 403. [PostgreSQL tests](../tests/postgres.test.ts) |
+| Staff with current grant | Sign in → scope → overview. Resume, pull to refresh or menu refresh. | Reads current grants and default window. Expired connected sessions can rotate the secure refresh credential. Denial and sign-out purge the visible account. A response from the old sign-in cannot replace the new session. | Two delayed responses and two credentials on one device model. [Session tests](../test/session_test.dart) · [Provider callbacks](../test/native_auth_test.dart) |
+| Owner with a source and file | Import → pick → preview → confirm or back | Picker cancellation stays on the form. Changed input invalidates the preview, including a late result after the location changes. Rejections list excluded source rows. Commit publishes a batch and returns the committed scope. | Assert no revision on preview, wait for a newer input before releasing the first request, and compare the receipt scope. [Import widget tests](../test/import_page_test.dart) · [Report tests](../tests/reporting.test.ts) |
+| Owner with interrupted or repeated confirmation | Confirmation → **Check again** | An ambiguous write retries its original preview. Identical contents replay; declaration changes conflict. An unconfirmed expired preview requires a new review. A reconciliation failure keeps the previous revision. | Race two DB connections, delete an acknowledged duplicate’s preview, reopen storage and look up the receipt. [Concurrency tests](../tests/concurrency.test.ts) · [PostgreSQL tests](../tests/postgres.test.ts) |
+| Manager with a store grant | Overview → chart or daily row → report filtered to the day and currency | Same service query with one business date and one currency. Filter sheet accepts date, store and currency, and Cancel preserves the current selection. | Compare the scoped response and table semantics after an out-of-order filter request. [Report state tests](../test/report_state_test.dart) · [Device test](../integration_test/report_flow_test.dart) |
+| Manager or owner with a current snapshot | Overview → contributing records → load more | Keyset pagination reads visible facts at the selected revision. Disconnection keeps the same page request for retry. Expiry and denied reads clear existing rows. | Compare every returned ID across pages, revoke a grant and confirm a denied next page, then check historical rows after transfer. [Drill-down widget tests](../test/drilldown_test.dart) · [Recovery tests](../tests/recovery.test.ts) |
+| Restricted viewer with a store grant | Sign in → aggregate report | Current location and currency filters apply. Import and drill-down actions are unavailable. A direct row request is denied, including for the viewer’s own snapshot. | Compare authorized aggregate points across two roles, then request contributing rows with the viewer identity. [HTTP tests](../tests/http.test.ts) |
+| Operator after process restart or a recovery | Verify storage → start service → sign in again → open report or replay receipt | SQLite encrypted restore or database transfer retains facts, grants, receipts and historical snapshot identity. Local password-session digests are absent from a transferred release book. | Read through a fresh connection, compare per-currency sums and hashes, and send a signed historical cursor. [Transfer command](../tools/postgres-transfer.ts) · [Evidence](RELEASE-EVIDENCE.md) |
+
+## 14. Trace a source line
+
+Open [the synthetic fixture](../fixtures/synthetic/sales-export-s01-v1.csv) and follow **R2001 / L1**. Its store is **S01**, business date **2026-11-03**, currency **USD**, amount **−200 minor units** and original sale **D1001 / L1**. The text SKU is preserved. The supported schema accepts the signed return on the net merchandise basis and checks linkage to the existing sale. [CSV contract and parser](../server/ingest/sales-export.ts)
+
+The classifier keys this line by the business, source, document and line. The versioned fact also records source revision 1. On confirmation the batch commits at business revision 1 and records completeness for the declared range, with November 6 blocked by relevant rejected lines. A report snapshot at that revision can see the return and USD +1,999 posted the same day. The daily table and chart read **USD 17.99**. The manager’s row page shows the negative record and original sale ID. A later source correction supersedes the old fact at a new business revision, so the old snapshot still reads the same contributing rows. [Snapshot query](../server/reporting/net-sales.ts) · [Minor-unit formatting](../lib/core/money.dart)
+
+**Extension exercise.** Add a SKU beginning with two zeros and an EUR 300 line dated November 5 to a copy of the fixture. Use a fresh book, preserve the explicit coverage declaration and check that the preview lists a separate EUR 300 minor-unit total. After import, select EUR and November 5 in the table and verify one EUR 3.00 row whose drill-down preserves the SKU as text. Compare it with **SUM(net_minor)** grouped by currency and store, then repeat the same file to verify that the facts stay unchanged.

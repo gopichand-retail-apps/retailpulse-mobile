@@ -14,7 +14,7 @@ test("restores a WAL snapshot with exact facts, current grants and historical dr
   const world = await createWorld()
   context.after(() => world.close())
   const scope = { sourceId: world.sourceId, locationId: world.s01, completeCoverage: true, includesReturns: true }
-  const first = previewImport(
+  const first = await previewImport(
     world.db,
     world.owner,
     {
@@ -25,17 +25,17 @@ test("restores a WAL snapshot with exact facts, current grants and historical dr
     },
     world.clock.now,
   )
-  const receipt = commitImport(world.db, world.owner, first.previewId, world.clock.now)
+  const receipt = await commitImport(world.db, world.owner, first.previewId, world.clock.now)
   const filter = { locationId: world.s01, fromLocal: "2026-11-02", toLocalExclusive: "2026-11-10" }
-  const prior = netSalesSeries(world.db, world.manager, filter, world.clock.now)
-  const firstPage = netSalesRows(
+  const prior = await netSalesSeries(world.db, world.manager, filter, world.clock.now)
+  const firstPage = await netSalesRows(
     world.db,
     world.manager,
     { snapshotId: prior.snapshotId, limit: 1 },
     world.clock.now,
   )
   assert.ok(firstPage.nextCursor)
-  const offset = previewImport(
+  const offset = await previewImport(
     world.db,
     world.owner,
     {
@@ -50,7 +50,7 @@ test("restores a WAL snapshot with exact facts, current grants and historical dr
     },
     world.clock.now,
   )
-  const latest = commitImport(world.db, world.owner, offset.previewId, world.clock.now)
+  const latest = await commitImport(world.db, world.owner, offset.previewId, world.clock.now)
   const facts =
     "SELECT id, source_id, revision, superseded_revision, business_date, currency, net_minor FROM sales_fact ORDER BY id"
   const totals =
@@ -59,8 +59,8 @@ test("restores a WAL snapshot with exact facts, current grants and historical dr
   const key = randomBytes(32)
   const encrypted = join(folder, "nightly.rpbackup")
   const recovered = join(folder, "recovered.sqlite")
-  assert.equal(await recover("backup", world.file.path, encrypted, key), 2)
-  assert.equal(await recover("restore", encrypted, recovered, key), 2)
+  assert.equal(await recover("backup", world.file.path, encrypted, key), 4)
+  assert.equal(await recover("restore", encrypted, recovered, key), 4)
   await assert.rejects(recover("restore", encrypted, world.file.path, key), /overwrites/)
   await assert.rejects(recover("restore", encrypted, join(folder, "wrong.sqlite"), randomBytes(32)))
   const corrupt = readFileSync(encrypted)
@@ -72,25 +72,25 @@ test("restores a WAL snapshot with exact facts, current grants and historical dr
 
   const db = openDatabase(recovered)
   try {
-    assert.deepEqual(many(db, facts), many(world.db, facts))
+    assert.deepEqual(await many(db, facts), await many(world.db, facts))
     assert.deepEqual(
-      many<{ currency: string; minor: number }>(db, totals).map((row) => ({ ...row })),
+      (await many<{ currency: string; minor: number }>(db, totals)).map((row) => ({ ...row })),
       [
         { currency: "CAD", minor: 4200 },
         { currency: "USD", minor: 6049 },
       ],
     )
-    assert.throws(() => authenticate(db, "Bearer invalid", world.clock.now))
-    assert.deepEqual(many(db, "SELECT * FROM session"), [])
+    await assert.rejects(async () => await authenticate(db, "Bearer invalid", world.clock.now))
+    assert.deepEqual(await many(db, "SELECT * FROM session"), [])
     const manager = await principalFor(db, "manager.s01@retailpulse.test", passwords.manager, world.clock)
     const viewer = await principalFor(db, "viewer.s01@retailpulse.test", passwords.viewer, world.clock)
     const owner = await principalFor(db, "owner@retailpulse.test", passwords.owner, world.clock)
     const oldQuery = { snapshotId: prior.snapshotId, cursor: firstPage.nextCursor, limit: 50 }
     assert.deepEqual(
-      netSalesRows(db, manager, oldQuery, world.clock.now),
-      netSalesRows(world.db, world.manager, oldQuery, world.clock.now),
+      await netSalesRows(db, manager, oldQuery, world.clock.now),
+      await netSalesRows(world.db, world.manager, oldQuery, world.clock.now),
     )
-    const series = netSalesSeries(db, viewer, { ...filter, currency: "USD" }, world.clock.now)
+    const series = await netSalesSeries(db, viewer, { ...filter, currency: "USD" }, world.clock.now)
     assert.equal(series.revision, latest.revision)
     assert.deepEqual(series.currencies[0]?.points.at(-1), {
       start: "2026-11-09",
@@ -99,13 +99,19 @@ test("restores a WAL snapshot with exact facts, current grants and historical dr
       coverage: "missing",
       observationCoverage: "partial",
     })
-    assert.throws(() => netSalesRows(db, viewer, { snapshotId: series.snapshotId, limit: 1 }, world.clock.now), {
-      code: "DETAIL_FORBIDDEN",
-    })
-    assert.throws(() => netSalesSeries(db, viewer, { ...filter, locationId: world.s02 }, world.clock.now), {
-      code: "LOCATION_UNAVAILABLE",
-    })
-    assert.equal(commitImport(db, owner, first.previewId, world.clock.now).batchId, receipt.batchId)
+    await assert.rejects(
+      async () => await netSalesRows(db, viewer, { snapshotId: series.snapshotId, limit: 1 }, world.clock.now),
+      {
+        code: "DETAIL_FORBIDDEN",
+      },
+    )
+    await assert.rejects(
+      async () => await netSalesSeries(db, viewer, { ...filter, locationId: world.s02 }, world.clock.now),
+      {
+        code: "LOCATION_UNAVAILABLE",
+      },
+    )
+    assert.equal((await commitImport(db, owner, first.previewId, world.clock.now)).batchId, receipt.batchId)
   } finally {
     db.close()
   }

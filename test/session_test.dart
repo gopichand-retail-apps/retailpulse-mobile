@@ -10,6 +10,7 @@ import 'package:retailpulse/app/providers.dart';
 import 'package:retailpulse/core/api_client.dart';
 import 'package:retailpulse/features/report/report_state.dart';
 import 'package:retailpulse/features/session/session_controller.dart';
+import 'package:retailpulse/features/session/native_auth.dart';
 import 'package:retailpulse/features/session/session_store.dart';
 
 import 'support/builders.dart';
@@ -67,7 +68,109 @@ ProviderContainer containerWith(MemoryStore store, MockClientHandler handler) =>
   retry: (_, _) => null,
 );
 
+class FixtureNativeAuth implements NativeAuth {
+  final revoked = <String>[];
+  bool offline = false;
+  @override
+  List<String> get providers => ['google', 'azure'];
+
+  @override
+  Future<AuthTokens> signIn(String provider) async => (access: provider, refresh: 'refresh-$provider');
+
+  @override
+  Future<AuthTokens> refresh(String refreshToken) async {
+    if (offline) throw const ServiceUnreachable();
+    return (access: 'renewed', refresh: 'rotated');
+  }
+
+  @override
+  Future<void> revoke(String accessToken) async => revoked.add(accessToken);
+}
+
 void main() {
+  test(
+    'cold start retains an offline credential and purges it when the issuer subject loses access',
+    () async {
+      final store = MemoryStore('active-refresh');
+      final auth = FixtureNativeAuth()..offline = true;
+      var denied = false;
+      final container = ProviderContainer.test(
+        overrides: [
+          sessionStoreProvider.overrideWithValue(store),
+          nativeAuthProvider.overrideWithValue(auth),
+          apiClientProvider.overrideWithValue(
+            ApiClient(
+              base: Uri.parse('http://127.0.0.1:47320'),
+              client: MockClient((request) async {
+                expect(request.headers['authorization'], 'Bearer renewed');
+                if (denied) return http.Response('{"error":{"code":"ACCESS_NOT_PROVISIONED"}}', 403);
+                return http.Response(scopeBody, 200);
+              }),
+            ),
+          ),
+        ],
+        retry: (_, _) => null,
+      );
+      await expectLater(container.read(sessionProvider.future), throwsA(isA<ServiceUnreachable>()));
+      expect(store.token, 'active-refresh');
+      auth.offline = false;
+      container.invalidate(sessionProvider);
+      final active = await container.read(sessionProvider.future);
+      expect(active?.token, 'renewed');
+      expect(store.token, 'rotated');
+
+      denied = true;
+      expect(await container.read(sessionProvider.notifier).refreshScope(), false);
+      expect(container.read(sessionProvider).value, isNull);
+      expect(store.token, isNull);
+      expect(auth.revoked, ['renewed']);
+    },
+  );
+  test('a signed-out provider scope response cannot replace the next session or credential', () async {
+    final store = MemoryStore();
+    final auth = FixtureNativeAuth();
+    final entered = Completer<void>();
+    final delayed = Completer<http.Response>();
+    final container = ProviderContainer.test(
+      overrides: [
+        sessionStoreProvider.overrideWithValue(store),
+        nativeAuthProvider.overrideWithValue(auth),
+        apiClientProvider.overrideWithValue(
+          ApiClient(
+            base: Uri.parse('http://127.0.0.1:47320'),
+            client: MockClient((request) {
+              if (request.headers['authorization'] == 'Bearer google') {
+                entered.complete();
+                return delayed.future;
+              }
+              return Future.value(http.Response(scopeBody, 200));
+            }),
+          ),
+        ),
+      ],
+    );
+    await container.read(sessionProvider.future);
+    final controller = container.read(sessionProvider.notifier);
+    final prior = controller.signInWithProvider('google');
+    await entered.future;
+    await controller.signOut();
+    expect(await controller.signInWithProvider('azure'), isNull);
+    delayed.complete(http.Response(scopeBody, 200));
+    expect(await prior, isA<RequestCancelled>());
+    expect(container.read(sessionProvider).value?.token, 'azure');
+    expect(store.token, 'refresh-azure');
+    expect(auth.revoked, ['google']);
+
+    await controller.expire('azure');
+    expect(container.read(sessionProvider).value?.token, 'renewed');
+    expect(container.read(sessionProvider).value?.loginKey, 'azure');
+    expect(store.token, 'rotated');
+    await controller.accessDenied('azure');
+    expect(store.token, 'rotated');
+    await controller.accessDenied('renewed');
+    expect(store.token, isNull);
+    expect(container.read(sessionProvider).value, isNull);
+  });
   test('sign-in serializes the vault write with sign-out and ignores late revocation', () async {
     final store = DelayedClearStore('token-a');
     final revocation = Completer<http.Response>();
@@ -267,4 +370,5 @@ void main() {
   });
 }
 
-http.Response unauthorized() => http.Response('{"error":{"code":"UNAUTHENTICATED","correlationId":"c"}}', 401);
+http.Response unauthorized() =>
+    http.Response('{"error":{"code":"UNAUTHENTICATED","correlationId":"c"}}', 401);

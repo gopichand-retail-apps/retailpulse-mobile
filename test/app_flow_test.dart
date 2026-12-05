@@ -14,9 +14,10 @@ import 'package:retailpulse/core/api_client.dart';
 import 'package:retailpulse/core/copy.dart';
 import 'package:retailpulse/features/report/report_state.dart';
 import 'package:retailpulse/features/session/session_controller.dart';
+import 'package:retailpulse/features/session/native_auth.dart';
 
 import 'report_models_test.dart' show seriesJson;
-import 'session_test.dart' show MemoryStore, scopeBody, unauthorized;
+import 'session_test.dart' show FixtureNativeAuth, MemoryStore, scopeBody, unauthorized;
 
 String scopeFor({required String business, required bool owner, bool noLocations = false}) {
   final scope = jsonDecode(scopeBody) as Map<String, Object?>;
@@ -36,12 +37,18 @@ String scopeFor({required String business, required bool owner, bool noLocations
   return jsonEncode(scope);
 }
 
-Future<ProviderContainer> pumpApp(WidgetTester tester, MemoryStore store, MockClientHandler handler) async {
+Future<ProviderContainer> pumpApp(
+  WidgetTester tester,
+  MemoryStore store,
+  MockClientHandler handler, {
+  NativeAuth? native,
+}) async {
   final copy = CopyCatalog.decode(File('public/retailpulse.model.json').readAsStringSync());
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         copyProvider.overrideWithValue(copy),
+        if (native != null) nativeAuthProvider.overrideWithValue(native),
         sessionStoreProvider.overrideWithValue(store),
         seriesDebounceProvider.overrideWithValue(Duration.zero),
         apiClientProvider.overrideWithValue(
@@ -70,8 +77,60 @@ Future<void> resumeApp(WidgetTester tester) async {
   await tester.pump();
 }
 
+class _BrowserFixture extends FixtureNativeAuth {
+  bool cancelled = true;
+
+  @override
+  Future<AuthTokens> signIn(String provider) async {
+    if (cancelled) throw const RequestCancelled();
+    return super.signIn(provider);
+  }
+}
+
 void main() {
   setUpAll(() => initializeDateFormatting('en'));
+
+  testWidgets('provider choices are configuration-driven and unprovisioned access stays signed out', (
+    tester,
+  ) async {
+    final store = MemoryStore();
+    final native = _BrowserFixture();
+    var permitted = false;
+    var requests = 0;
+    await pumpApp(tester, store, (request) async {
+      requests++;
+      expect(request.headers['authorization'], 'Bearer google');
+      if (request.url.path != '/v1/scope') return http.Response(jsonEncode(seriesJson()), 200);
+      return permitted
+          ? http.Response(scopeBody, 200)
+          : http.Response('{"error":{"code":"ACCESS_NOT_PROVISIONED"}}', 403);
+    }, native: native);
+
+    final google = find.widgetWithText(FilledButton, 'Continue with Google');
+    expect(google, findsOneWidget);
+    expect(find.text('Continue with Microsoft'), findsOneWidget);
+    expect(find.text('Continue with Apple'), findsNothing);
+    expect(find.text('Continue with Facebook'), findsNothing);
+    expect(find.byType(TextFormField), findsNothing);
+
+    await tester.tap(google);
+    await tester.pumpAndSettle();
+    expect(requests, 0);
+    expect(store.token, isNull);
+
+    native.cancelled = false;
+    await tester.tap(google);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('This account has no reporting access'), findsOneWidget);
+    expect(store.token, isNull);
+    expect(native.revoked, ['google']);
+
+    permitted = true;
+    await tester.tap(google);
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic Tea Co'), findsOneWidget);
+    expect(store.token, 'refresh-google');
+  });
 
   testWidgets('signs in, keeps input on refusal and lands on the scoped overview', (tester) async {
     final store = MemoryStore();
@@ -92,7 +151,9 @@ void main() {
           copyProvider.overrideWithValue(copy),
           sessionStoreProvider.overrideWithValue(store),
           seriesDebounceProvider.overrideWithValue(Duration.zero),
-          apiClientProvider.overrideWithValue(ApiClient(base: Uri.parse('http://127.0.0.1:47320'), client: client)),
+          apiClientProvider.overrideWithValue(
+            ApiClient(base: Uri.parse('http://127.0.0.1:47320'), client: client),
+          ),
         ],
         retry: (_, _) => null,
         child: const RetailPulseApp(),
@@ -127,7 +188,9 @@ void main() {
     expect(find.text('Synthetic Tea Co'), findsOneWidget);
   });
 
-  testWidgets('an owner’s delayed resume denial cannot close the next account’s report filters', (tester) async {
+  testWidgets('an owner’s delayed resume denial cannot close the next account’s report filters', (
+    tester,
+  ) async {
     final store = MemoryStore('token-a');
     final delayed = Completer<http.Response>();
     var scopeReadsA = 0;
@@ -185,7 +248,9 @@ void main() {
     var scopeReads = 0;
     final container = await pumpApp(tester, store, (request) async {
       if (request.url.path == '/v1/scope') {
-        return ++scopeReads == 1 ? http.Response(scopeFor(business: 'Business A', owner: true), 200) : delayed.future;
+        return ++scopeReads == 1
+            ? http.Response(scopeFor(business: 'Business A', owner: true), 200)
+            : delayed.future;
       }
       return http.Response(jsonEncode(seriesJson()), 200);
     });

@@ -17,7 +17,7 @@ const gate = new Int32Array(input.barrier)
 parentPort?.postMessage({ ready: true })
 Atomics.wait(gate, 0, 0)
 try {
-  const receipt = commitImport(db, input.principal, input.previewId, () => new Date(input.at))
+  const receipt = await commitImport(db, input.principal, input.previewId, () => new Date(input.at))
   parentPort?.postMessage({ outcome: receipt.replayed ? "replayed" : "committed", batchId: receipt.batchId })
 } catch (error) {
   parentPort?.postMessage({ outcome: error instanceof Failure ? error.code : "UNEXPECTED" })

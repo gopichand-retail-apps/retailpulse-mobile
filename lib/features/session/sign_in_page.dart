@@ -7,6 +7,7 @@ import '../../app/theme.dart';
 import '../../core/api_client.dart';
 import '../../shared/ui.dart';
 import 'session_controller.dart';
+import 'native_auth.dart';
 
 /// Email and password sign-in. Autofill and paste stay enabled for password
 /// managers. A refusal keeps what was typed and is announced to screen readers.
@@ -64,6 +65,8 @@ class _SignInPageState extends ConsumerState<SignInPage> {
   @override
   Widget build(BuildContext context) {
     final copy = ref.watch(copyProvider);
+    final native = ref.watch(nativeAuthProvider);
+    if (native != null) return _ProviderSignIn(native: native);
     return Scaffold(
       appBar: AppBar(title: Text(copy.text('app.title'))),
       body: SafeArea(
@@ -102,7 +105,8 @@ class _SignInPageState extends ConsumerState<SignInPage> {
                       textInputAction: TextInputAction.done,
                       autofillHints: const [AutofillHints.password],
                       decoration: InputDecoration(labelText: copy.text('signIn.password')),
-                      validator: (value) => (value ?? '').isEmpty ? copy.text('signIn.passwordRequired') : null,
+                      validator: (value) =>
+                          (value ?? '').isEmpty ? copy.text('signIn.passwordRequired') : null,
                       onFieldSubmitted: (_) => _submit(),
                     ),
                     if (_problem != null)
@@ -115,7 +119,11 @@ class _SignInPageState extends ConsumerState<SignInPage> {
                       ),
                     const SizedBox(height: Space.xl),
                     FilledButton(onPressed: _busy ? null : _submit, child: Text(copy.text('signIn.submit'))),
-                    if (_busy) const Padding(padding: EdgeInsets.only(top: Space.m), child: LinearProgressIndicator()),
+                    if (_busy)
+                      const Padding(
+                        padding: EdgeInsets.only(top: Space.m),
+                        child: LinearProgressIndicator(),
+                      ),
                     if (widget.synthetic) ...[
                       const SizedBox(height: Space.xl),
                       Text(copy.text('app.environment'), style: TextStyle(color: context.tokens.muted)),
@@ -123,6 +131,75 @@ class _SignInPageState extends ConsumerState<SignInPage> {
                   ],
                 ),
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProviderSignIn extends ConsumerStatefulWidget {
+  const _ProviderSignIn({required this.native});
+  final NativeAuth native;
+
+  @override
+  ConsumerState<_ProviderSignIn> createState() => _ProviderSignInState();
+}
+
+class _ProviderSignInState extends ConsumerState<_ProviderSignIn> {
+  bool _busy = false;
+  ApiFailure? _problem;
+
+  Future<void> _signIn(String provider) async {
+    setState(() {
+      _busy = true;
+      _problem = null;
+    });
+    final result = await ref.read(sessionProvider.notifier).signInWithProvider(provider);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _problem = result is RequestCancelled ? null : result;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final copy = ref.watch(copyProvider);
+    final problem = _problem;
+    return Scaffold(
+      appBar: AppBar(title: Text(copy.text('app.title'))),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: ListView(
+              padding: const EdgeInsets.all(Space.xl),
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(copy.text('signIn.title'), style: Theme.of(context).textTheme.titleLarge),
+                ),
+                const SizedBox(height: Space.s),
+                Text(copy.text('signIn.providerIntro')),
+                const SizedBox(height: Space.l),
+                for (final provider in widget.native.providers)
+                  FilledButton(
+                    onPressed: _busy ? null : () => _signIn(provider),
+                    child: Text(copy.text('signIn.$provider')),
+                  ),
+                if (_busy) const LinearProgressIndicator(),
+                if (problem != null)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      problem is ServiceRejected && problem.code == 'ACCESS_NOT_PROVISIONED'
+                          ? copy.text('signIn.notProvisioned')
+                          : failureText(copy, problem),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),

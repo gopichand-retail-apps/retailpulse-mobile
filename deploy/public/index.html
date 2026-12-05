@@ -14,10 +14,11 @@
     <h2>Privacy</h2>
     <p>RetailPulse Mobile gives enrolled staff access to an organization’s sales reports. Your organization
       manages your account, store access and reporting data.</p>
-    <p>When you sign in, the app sends your login and password to the configured reporting service over
-      HTTPS. The service stores a password hash. The app keeps a session token in the device’s secure
-      storage until you sign out, the session ends or you remove the app. Android app backup and transfer
-      exclude this data.</p>
+    <p>When you choose a sign-in provider, your device opens its system browser. The selected provider
+      and the organization’s Supabase Auth service process your sign-in. RetailPulse receives a verified
+      session and checks the staff identifier against your organization’s access records. The app uses
+      device secure storage for the refresh credential. Android backup and device transfer exclude it.
+      Signing out removes the credential and requests revocation of the current refresh session.</p>
     <p>When a business owner previews a CSV, the app sends the selected file to the reporting service to
       validate its contents. Use only authorized register exports and remove any customer or staff details
       that reporting does not require before choosing a file. The service retains accepted sales and return
@@ -25,8 +26,7 @@
       report totals and underlying lines.</p>
     <p>The app contains no advertising, analytics or crash-reporting SDK. The service keeps access and import
       audit records for security and troubleshooting. Your organization’s RetailPulse administrator can
-      explain its retention and backup policy and handle requests about account or reporting data. Signing
-      out or removing the app clears local access. Reporting records remain on the organization’s service.</p>
+      revoke reporting access, explain its retention and backup policy and handle requests about account or reporting data. Signing out clears the local credential. Reporting records remain on the organization’s service.</p>
   </section>
   <section id="support">
     <h2>Support</h2>

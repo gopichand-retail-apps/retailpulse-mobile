@@ -16,7 +16,7 @@ import {
 import { dirname, join, resolve } from "node:path"
 import { backup, DatabaseSync } from "node:sqlite"
 import { pipeline } from "node:stream/promises"
-import { many, one, transact } from "../server/db.ts"
+import { sqliteOne as one } from "../server/db.ts"
 import { currentSchemaVersion, schemaVersion } from "../server/migrate.ts"
 
 const magic = Buffer.from("RPSQL01\n")
@@ -34,7 +34,9 @@ function verifyDatabase(path: string, restoring = false) {
   const db = new DatabaseSync(path, { readOnly: !restoring, enableForeignKeyConstraints: true })
   try {
     const version = currentSchemaVersion(db)
-    const migrations = many<{ version: number }>(db, "SELECT version FROM schema_migrations ORDER BY version")
+    const migrations = db.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as {
+      version: number
+    }[]
     if (
       version < 1 ||
       version > schemaVersion ||
@@ -48,7 +50,7 @@ function verifyDatabase(path: string, restoring = false) {
     if (restoring) {
       // Require a fresh sign-in. Keep snapshot lineage and its original cursor key.
       db.exec("PRAGMA journal_mode = DELETE")
-      transact(db, () => db.exec("DELETE FROM session"))
+      db.exec("DELETE FROM session")
     }
     return version
   } finally {

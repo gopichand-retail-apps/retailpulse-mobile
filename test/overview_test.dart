@@ -60,8 +60,14 @@ void main() {
     await pumpOverview(tester, series: seriesFor());
     expect(find.text('USD 60.49'), findsOneWidget);
     expect(find.text('Complete coverage'), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp(r'^2026-11-04: USD\s0\.00, 0 contributing lines, Complete')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp(r'^2026-11-02: USD\s35\.00, 2 contributing lines, Complete')), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp(r'^2026-11-04: USD\s0\.00, 0 contributing lines, Complete')),
+      findsOneWidget,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp(r'^2026-11-02: USD\s35\.00, 2 contributing lines, Complete')),
+      findsOneWidget,
+    );
     await scrollTo(tester, find.text('View contributing records'));
     expect(find.text('View contributing records'), findsOneWidget);
   });
@@ -82,7 +88,10 @@ void main() {
     await pumpOverview(tester, series: series);
     expect(find.text('Unknown'), findsOneWidget);
     expect(find.text('Partial coverage'), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp(r'^2026-11-03: No data, 0 contributing lines, Missing')), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp(r'^2026-11-03: No data, 0 contributing lines, Missing')),
+      findsOneWidget,
+    );
     expect(find.text('USD 0.00'), findsNothing);
   });
 
@@ -95,7 +104,12 @@ void main() {
         completeness: Coverage.missing,
         missingDays: 1,
         currencies: [
-          CurrencySeries(currency: 'USD', totalMinor: null, contributors: 0, points: [point('2026-11-05', null)]),
+          CurrencySeries(
+            currency: 'USD',
+            totalMinor: null,
+            contributors: 0,
+            points: [point('2026-11-05', null)],
+          ),
         ],
         watermarks: [
           Watermark(
@@ -128,7 +142,9 @@ void main() {
     expect(find.textContaining('Last import from Second export'), findsOneWidget);
   });
 
-  testWidgets('chart and table distinguish an unknown final net from missing data and verified zero', (tester) async {
+  testWidgets('chart and table distinguish an unknown final net from missing data and verified zero', (
+    tester,
+  ) async {
     await pumpOverview(
       tester,
       size: const Size(900, 1100),
@@ -158,14 +174,23 @@ void main() {
       find.bySemanticsLabel('2026-11-02: Final net unknown, 2 contributing lines, Partial coverage'),
       findsOneWidget,
     );
-    expect(find.bySemanticsLabel(RegExp(r'^2026-11-03: USD\s0\.00, 2 contributing lines, Complete')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp(r'^2026-11-04: USD\s0\.00, 0 contributing lines, Complete')), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp(r'^2026-11-03: USD\s0\.00, 2 contributing lines, Complete')),
+      findsOneWidget,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp(r'^2026-11-04: USD\s0\.00, 0 contributing lines, Complete')),
+      findsOneWidget,
+    );
     expect(find.bySemanticsLabel('2026-11-05: No data, 0 contributing lines, Missing'), findsOneWidget);
     expect(
       find.bySemanticsLabel(RegExp(r'^2026-11-06: USD\s1\.25 observed, 1 contributing line, Partial')),
       findsOneWidget,
     );
-    final chart = find.descendant(of: find.byType(TrendChart), matching: find.byType(CustomPaint));
+    final chart = find.descendant(
+      of: find.byType(TrendChart),
+      matching: find.byKey(const ValueKey("daily-sales-plot")),
+    );
     final box = tester.getRect(chart);
     await tester.tapAt(Offset(box.left + box.width / 10, box.center.dy));
     await tester.pump();
@@ -175,6 +200,25 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
     expect(find.textContaining(RegExp(r'^Selected 2026-11-03: USD\s0\.00, Complete')), findsOneWidget);
+  });
+
+  testWidgets('the accessible daily row narrows the query to its date and currency', (tester) async {
+    await pumpOverview(tester, series: seriesFor());
+    final overview = tester.element(find.byType(OverviewPage));
+    final container = ProviderScope.containerOf(overview);
+    final november2 = RegExp(r'^2026-11-02: USD\s35\.00');
+    await scrollTo(tester, find.bySemanticsLabel(november2));
+    tester.semantics.tap(find.semantics.byLabel(november2));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(reportFilterProvider),
+      ReportFilter(
+        locationId: s01.id,
+        fromLocal: '2026-11-02',
+        toLocalExclusive: '2026-11-03',
+        currency: 'USD',
+      ),
+    );
   });
 
   testWidgets('names a nonzero partial period total as observed', (tester) async {
@@ -202,8 +246,18 @@ void main() {
   testWidgets('separates currencies into their own sections', (tester) async {
     final series = seriesFor(
       currencies: [
-        CurrencySeries(currency: 'USD', totalMinor: 6049, contributors: 5, points: [point('2026-11-05', 750)]),
-        CurrencySeries(currency: 'CAD', totalMinor: 4200, contributors: 1, points: [point('2026-11-05', 4200)]),
+        CurrencySeries(
+          currency: 'USD',
+          totalMinor: 6049,
+          contributors: 5,
+          points: [point('2026-11-05', 750)],
+        ),
+        CurrencySeries(
+          currency: 'CAD',
+          totalMinor: 4200,
+          contributors: 1,
+          points: [point('2026-11-05', 4200)],
+        ),
       ],
     );
     await pumpOverview(tester, series: series, size: const Size(1000, 1400));
@@ -217,7 +271,11 @@ void main() {
     await pumpOverview(
       tester,
       series: seriesFor(detailAllowed: false),
-      scope: scopeWith(coverageFrom: '2026-11-02', coverageToExclusive: '2026-11-07', role: 'restricted_viewer'),
+      scope: scopeWith(
+        coverageFrom: '2026-11-02',
+        coverageToExclusive: '2026-11-07',
+        role: 'restricted_viewer',
+      ),
     );
     expect(find.text('USD 60.49'), findsOneWidget);
     await scrollTo(tester, find.text("Contributing records aren't available for your role."));
