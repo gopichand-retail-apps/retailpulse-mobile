@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto"
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import type { RequestListener } from "node:http"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { createServer as createTlsServer, type ServerOptions } from "node:https"
 import { audit, type Clock, withCorrelation } from "./audit.ts"
 import type { Database } from "./db.ts"
 import { allow, Failure } from "./failure.ts"
 import { authenticate, type Principal } from "./identity/sessions.ts"
+import { PostgresStore, PostgresTransaction } from "./postgres.ts"
 import { buildRoutes, type Result, type Route } from "./routes.ts"
 
 type LimitSettings = {
@@ -12,7 +15,13 @@ type LimitSettings = {
   requestsPerMinute: number
   concurrent: number
 }
-export type ApiOptions = { clock?: Clock; limits?: Partial<LimitSettings>; log?: (line: string) => void }
+export type ApiOptions = {
+  authenticate?: (db: Database, authorization: string | undefined, now: Clock) => Promise<Principal>
+  clock?: Clock
+  limits?: Partial<LimitSettings>
+  log?: (line: string) => void
+  tls?: { authority: string; credentials: Pick<ServerOptions, "key" | "cert"> }
+}
 const defaults: LimitSettings = {
   signInPerMinute: 20,
   previewsPerMinute: 12,
@@ -26,7 +35,7 @@ const messages: Record<string, string> = {
   RATE_LIMITED: "Too many requests. Try again later.",
 }
 
-/** Process-local admission: a local control for one loopback service, not distributed protection. */
+/** Admission budgets are shared by callers to this one process. */
 class Admission {
   private readonly windows = new Map<string, { until: number; count: number }>()
   private running = 0
@@ -74,9 +83,10 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
   }
 }
 
-function checkCaller(req: IncomingMessage) {
+function checkCaller(req: IncomingMessage, authority?: string) {
   const port = req.socket.localPort
-  allow([`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host ?? ""), 403, "HOST_REJECTED")
+  const allowedHosts = authority ? [authority] : [`127.0.0.1:${port}`, `localhost:${port}`]
+  allow(allowedHosts.includes(req.headers.host ?? ""), 403, "HOST_REJECTED")
   const site = req.headers["sec-fetch-site"]
   allow(req.headers.origin === undefined && (site === undefined || site === "none"), 403, "ORIGIN_REJECTED")
 }
@@ -92,14 +102,26 @@ function send(res: ServerResponse, correlationId: string, result: Result, retryA
   res.end(JSON.stringify(result.data))
 }
 
-export function createApi(db: Database, options: ApiOptions = {}): Server {
+export function createApi(storage: Database | PostgresStore, options: ApiOptions = {}) {
   const now = options.clock ?? (() => new Date())
   const limits = { ...defaults, ...options.limits }
   const admission = new Admission(now, limits.concurrent)
-  const routes = buildRoutes(db, now)
+  const routes = buildRoutes(now, options.authenticate !== undefined)
+  const authenticateRequest = options.authenticate ?? authenticate
+  let sqliteQueue: Promise<unknown> = Promise.resolve()
+  function useDatabase<T>(work: (db: Database) => Promise<T>): Promise<T> {
+    if (storage instanceof PostgresStore) return storage.transaction(work)
+    // SQLite transactions must own the connection until their awaited statements finish.
+    const pending = sqliteQueue.then(() => work(storage))
+    sqliteQueue = pending.then(
+      () => undefined,
+      () => undefined,
+    )
+    return pending
+  }
 
   async function dispatch(req: IncomingMessage, state: { route?: Route; principal?: Principal }): Promise<Result> {
-    checkCaller(req)
+    checkCaller(req, options.tls?.authority)
     const uri = req.url ?? ""
     allow(uri.startsWith("/") && !uri.startsWith("//") && uri.length <= 2048, 400, "INVALID_PATH")
     const url = new URL(uri, "http://127.0.0.1")
@@ -108,39 +130,61 @@ export function createApi(db: Database, options: ApiOptions = {}): Server {
     state.route = route
     const release = admission.enter()
     try {
-      const principal = route.authenticated ? authenticate(db, req.headers.authorization, now) : null
-      if (principal) {
-        state.principal = principal
-        admission.charge(`person:${principal.personId}`, limits.requestsPerMinute)
-      }
+      if (route.name === "/healthz") return { status: 200, data: { status: "ok" } }
+      if (route.authenticated) allow(req.headers.authorization, 401, "UNAUTHENTICATED")
       const body = route.bodyLimit > 0 ? await readJson(req, route.bodyLimit) : undefined
-      return await route.handle({
-        principal,
-        params: route.pattern.exec(url.pathname)?.slice(1) ?? [],
-        query: url.searchParams,
-        body,
-        admit: (bucket) =>
-          bucket === "signIn"
-            ? admission.charge("sign-in", limits.signInPerMinute)
-            : admission.charge(`preview:${principal?.personId}`, limits.previewsPerMinute),
+      return await useDatabase(async (db) => {
+        const principal = route.authenticated
+          ? await authenticateRequest(db, req.headers.authorization, now)
+          : null
+        if (principal) {
+          state.principal = principal
+          admission.charge(`person:${principal.personId}`, limits.requestsPerMinute)
+          if (db instanceof PostgresTransaction) await db.setScope(principal)
+        }
+        return route.handle({
+          db,
+          principal,
+          params: route.pattern.exec(url.pathname)?.slice(1) ?? [],
+          query: url.searchParams,
+          body,
+          admit: (bucket) =>
+            bucket === "signIn"
+              ? admission.charge("sign-in", limits.signInPerMinute)
+              : admission.charge(`preview:${principal?.personId}`, limits.previewsPerMinute),
+        })
       })
     } finally {
       release()
     }
   }
 
-  function recordDenial(state: { route?: Route; principal?: Principal }, failure: Failure) {
-    if (!state.principal || !state.route || ![403, 404].includes(failure.status)) return
+  async function recordDenial(state: { route?: Route; principal?: Principal }, failure: Failure) {
+    const failedReconcile = storage instanceof PostgresStore && failure.code === "RECONCILIATION_FAILED"
+    if (!state.principal || !state.route || (!failedReconcile && ![403, 404].includes(failure.status))) return
     try {
       const { businessId, personId } = state.principal
       const action = `${state.route.method} ${state.route.name}`
-      audit(db, { businessId, actorId: personId, action, target: null, result: `denied:${failure.code}` }, now)
+      await useDatabase(async (db) => {
+        if (db instanceof PostgresTransaction && state.principal) await db.setScope(state.principal)
+        await audit(
+          db,
+          {
+            businessId,
+            actorId: personId,
+            action,
+            target: null,
+            result: failedReconcile ? "reconciliation_failed" : `denied:${failure.code}`,
+          },
+          now,
+        )
+      })
     } catch {
       // Audit storage failure must not change the response; the request already failed closed.
     }
   }
 
-  return createServer((req, res) => {
+  const handle: RequestListener = (req, res) => {
     const correlationId = randomUUID()
     const started = performance.now()
     const state: { route?: Route; principal?: Principal } = {}
@@ -150,7 +194,7 @@ export function createApi(db: Database, options: ApiOptions = {}): Server {
         result = await dispatch(req, state)
       } catch (error) {
         const failure = error instanceof Failure ? error : new Failure(500, "INTERNAL")
-        recordDenial(state, failure)
+        await recordDenial(state, failure)
         const { code, fieldErrors } = failure
         const message = messages[code] ?? "The request was refused."
         result = {
@@ -165,5 +209,8 @@ export function createApi(db: Database, options: ApiOptions = {}): Server {
         JSON.stringify({ at: now().toISOString(), correlationId, route, status: result.status, ms: elapsed }),
       )
     })
-  })
+  }
+  return options.tls
+    ? createTlsServer({ ...options.tls.credentials, minVersion: "TLSv1.2", handshakeTimeout: 10_000 }, handle)
+    : createServer(handle)
 }

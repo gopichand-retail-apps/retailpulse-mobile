@@ -11,14 +11,20 @@ import { hashPassword } from "./credentials.ts"
  */
 export async function bootstrapOwner(db: Database, raw: unknown, now: Clock) {
   const input = parseInput(bootstrapInput, raw)
-  allow(!one(db, "SELECT 1 FROM business LIMIT 1"), 409, "BOOTSTRAP_CLOSED")
+  allow(!(await one(db, "SELECT 1 FROM business LIMIT 1")), 409, "BOOTSTRAP_CLOSED")
   const passwordHash = await hashPassword(input.password)
   const ids = { businessId: randomUUID(), ownerId: randomUUID(), locationId: randomUUID(), sourceId: randomUUID() }
   const at = now().toISOString()
-  transact(db, () => {
-    allow(!one(db, "SELECT 1 FROM business LIMIT 1"), 409, "BOOTSTRAP_CLOSED")
-    run(db, "INSERT INTO business (id, name, created_at) VALUES (?,?,?)", ids.businessId, input.businessName, at)
-    run(
+  await transact(db, async () => {
+    allow(!(await one(db, "SELECT 1 FROM business LIMIT 1")), 409, "BOOTSTRAP_CLOSED")
+    await run(
+      db,
+      "INSERT INTO business (id, name, created_at) VALUES (?,?,?)",
+      ids.businessId,
+      input.businessName,
+      at,
+    )
+    await run(
       db,
       "INSERT INTO location (id, business_id, code, name, time_zone, currency, created_at) VALUES (?,?,?,?,?,?,?)",
       ids.locationId,
@@ -29,7 +35,7 @@ export async function bootstrapOwner(db: Database, raw: unknown, now: Clock) {
       input.location.currency,
       at,
     )
-    run(
+    await run(
       db,
       `INSERT INTO person (id, business_id, login, display_name, role, password_hash, created_at)
        VALUES (?,?,?,?,'owner',?,?)`,
@@ -40,7 +46,7 @@ export async function bootstrapOwner(db: Database, raw: unknown, now: Clock) {
       passwordHash,
       at,
     )
-    run(
+    await run(
       db,
       "INSERT INTO data_source (id, business_id, kind, name, created_at) VALUES (?,?,'sales_export_v1',?,?)",
       ids.sourceId,
@@ -48,7 +54,7 @@ export async function bootstrapOwner(db: Database, raw: unknown, now: Clock) {
       input.sourceName,
       at,
     )
-    audit(
+    await audit(
       db,
       { businessId: ids.businessId, actorId: ids.ownerId, action: "bootstrap", target: null, result: "ok" },
       now,

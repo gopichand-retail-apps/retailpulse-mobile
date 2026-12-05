@@ -2,10 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:retailpulse/core/json.dart';
 import 'package:retailpulse/features/report/report_models.dart';
 
-Map<String, Object?> seriesJson({
-  List<Map<String, Object?>>? usdPoints,
-  Object? total = 1799,
-}) => {
+Map<String, Object?> seriesJson({List<Map<String, Object?>>? usdPoints, Object? total = 1799}) => {
   'snapshotId': '0b0c3e5a-3c1b-4a40-9f19-3d8f0f5c2a11',
   'metric': 'net_sales',
   'formulaVersion': 1,
@@ -57,7 +54,7 @@ void main() {
     final usd = series.currencies.single;
     expect(usd.totalMinor, 1799);
     expect(usd.points.map((p) => p.valueMinor), [1799, 0]);
-    expect(series.watermarks.single.coveredToExclusive, '2026-11-07');
+    expect(series.watermarks.single.latestImportToExclusive, '2026-11-07');
     expect(series.expiresAt, DateTime.utc(2026, 11, 10, 15, 15));
   });
 
@@ -70,6 +67,30 @@ void main() {
     expect(() => NetSalesSeries.fromJson(json), throwsA(isA<MalformedResponse>()));
   });
 
+  test('decodes offsetting facts with the new field and on an older service', () {
+    final legacy = {'start': '2026-11-03', 'coverage': 'missing', 'valueMinor': null, 'contributors': 2};
+    for (final point in [
+      legacy,
+      {...legacy, 'observationCoverage': 'partial'},
+    ]) {
+      final usd = NetSalesSeries.fromJson(seriesJson(usdPoints: [point], total: null)).currencies.single;
+      expect(usd.points.single.coverage, Coverage.partial);
+      expect(usd.points.single.contributors, 2);
+      expect(usd.points.single.valueMinor, isNull);
+      expect(usd.totalMinor, isNull);
+    }
+    expect(
+      () => NetSalesSeries.fromJson(
+        seriesJson(
+          usdPoints: [
+            {...legacy, 'observationCoverage': 'missing'},
+          ],
+        ),
+      ),
+      throwsA(isA<MalformedResponse>()),
+    );
+  });
+
   test('refuses a covered day without a value and non-integer money', () {
     final noValue = seriesJson(
       usdPoints: [
@@ -77,10 +98,7 @@ void main() {
       ],
     );
     expect(() => NetSalesSeries.fromJson(noValue), throwsA(isA<MalformedResponse>()));
-    expect(
-      () => NetSalesSeries.fromJson(seriesJson(total: 17.99)),
-      throwsA(isA<MalformedResponse>()),
-    );
+    expect(() => NetSalesSeries.fromJson(seriesJson(total: 17.99)), throwsA(isA<MalformedResponse>()));
     expect(() => NetSalesSeries.fromJson('text'), throwsA(isA<MalformedResponse>()));
   });
 

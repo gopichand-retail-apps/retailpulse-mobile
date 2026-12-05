@@ -1,4 +1,4 @@
-import { type Database, one } from "../db.ts"
+import { type Database, many } from "../db.ts"
 import type { RejectionReason, RowRejection, SalesLine } from "./sales-export.ts"
 
 export type ImportContext = {
@@ -30,8 +30,12 @@ type Fact = {
 
 type Outcome = "accepted" | "correction" | "duplicate" | { reason: RejectionReason; field: string }
 
+const keyOf = (doc: string, line: string) => JSON.stringify([doc, line])
+const revisionKey = (doc: string, line: string, revision: number) => JSON.stringify([doc, line, revision])
+type StoredFact = Fact & { document_ref: string; line_ref: string; superseded_revision: number | null }
+
 const factColumns =
-  "document_revision, kind, business_date, sku, currency, net_minor, original_document_ref, original_line_ref, location_id"
+  "document_revision, kind, business_date, sku, currency, net_minor, original_document_ref, original_line_ref, location_id, document_ref, line_ref, superseded_revision"
 
 function samePayload(line: SalesLine, fact: Fact, locationId: string) {
   return (
@@ -64,51 +68,75 @@ function asFact(line: SalesLine, locationId: string): Fact {
  * Classifies normalized lines against committed facts and earlier lines of the same file. Deterministic for
  * the same inputs and database revision, so a commit can re-run it inside its write transaction.
  */
-export function classify(db: Database, context: ImportContext, lines: SalesLine[]): Classified {
+export async function classify(db: Database, context: ImportContext, lines: SalesLine[]): Promise<Classified> {
   const result: Classified = { accepted: [], corrections: [], duplicates: 0, rejections: [] }
   const seenEvents = new Map<string, SalesLine>()
   const seenKeys = new Set<string>()
   const fileSales = new Map<string, SalesLine>()
-  const factFor = (document: string, line: string, current: boolean, revision?: number) =>
-    one<Fact>(
+  const currentFacts = new Map<string, StoredFact>()
+  const revisions = new Map<string, StoredFact>()
+  for (let start = 0; start < lines.length; start += 150) {
+    const slice = lines.slice(start, start + 150)
+    const identities = slice.flatMap((line) => [
+      [line.documentRef, line.lineRef],
+      ...(line.originalDocumentRef && line.originalLineRef
+        ? [[line.originalDocumentRef, line.originalLineRef]]
+        : []),
+    ])
+    const current = await many<StoredFact>(
       db,
-      `SELECT ${factColumns} FROM sales_fact WHERE business_id = ? AND source_id = ? AND document_ref = ?
-       AND line_ref = ? AND ${current ? "superseded_revision IS NULL" : "document_revision = ?"}`,
+      "SELECT " +
+        factColumns +
+        " FROM sales_fact WHERE business_id = ? AND source_id = ? " +
+        "AND superseded_revision IS NULL AND (document_ref, line_ref) IN (" +
+        identities.map(() => "(?,?)").join(",") +
+        ")",
       context.businessId,
       context.sourceId,
-      document,
-      line,
-      ...(current ? [] : [revision ?? 0]),
+      ...identities.flat(),
     )
+    for (const row of current) currentFacts.set(keyOf(row.document_ref, row.line_ref), row)
+    const past = await many<StoredFact>(
+      db,
+      "SELECT " +
+        factColumns +
+        " FROM sales_fact WHERE business_id = ? AND source_id = ? " +
+        "AND (document_ref, line_ref, document_revision) IN (" +
+        slice.map(() => "(?,?,?)").join(",") +
+        ")",
+      context.businessId,
+      context.sourceId,
+      ...slice.flatMap((line) => [line.documentRef, line.lineRef, line.documentRevision]),
+    )
+    for (const row of past) revisions.set(revisionKey(row.document_ref, row.line_ref, row.document_revision), row)
+  }
 
   const decide = (line: SalesLine): Outcome => {
     if (line.businessDate < context.coverageFrom || line.businessDate >= context.coverageToExclusive) {
       return { reason: "outside_coverage", field: "business_date" }
     }
-    const key = `${line.documentRef}\u0000${line.lineRef}`
-    const prior = seenEvents.get(`${key}\u0000${line.documentRevision}`)
+    const key = keyOf(line.documentRef, line.lineRef)
+    const prior = seenEvents.get(revisionKey(line.documentRef, line.lineRef, line.documentRevision))
     if (prior) {
       return samePayload(line, asFact(prior, context.locationId), context.locationId)
         ? "duplicate"
         : { reason: "duplicate_conflict", field: "row" }
     }
     if (seenKeys.has(key)) return { reason: "duplicate_conflict", field: "document_revision" }
-    const recorded = factFor(line.documentRef, line.lineRef, false, line.documentRevision)
+    const recorded = revisions.get(revisionKey(line.documentRef, line.lineRef, line.documentRevision))
     if (recorded) {
       return samePayload(line, recorded, context.locationId)
         ? "duplicate"
         : { reason: "changed_payload", field: "row" }
     }
-    const current = factFor(line.documentRef, line.lineRef, true)
+    const current = currentFacts.get(key)
     if (current && current.document_revision > line.documentRevision) {
       return { reason: "stale_revision", field: "document_revision" }
     }
     if (line.kind === "return") {
-      const originalKey = `${line.originalDocumentRef}\u0000${line.originalLineRef}`
+      const originalKey = keyOf(line.originalDocumentRef ?? "", line.originalLineRef ?? "")
       const inFile = fileSales.get(originalKey)
-      const original = inFile
-        ? asFact(inFile, context.locationId)
-        : factFor(line.originalDocumentRef ?? "", line.originalLineRef ?? "", true)
+      const original = inFile ? asFact(inFile, context.locationId) : currentFacts.get(originalKey)
       if (original?.kind !== "sale") return { reason: "unmapped_original", field: "original_line_id" }
       if (original.currency !== line.currency) return { reason: "invalid_currency", field: "currency" }
     }
@@ -120,12 +148,12 @@ export function classify(db: Database, context: ImportContext, lines: SalesLine[
 
   for (const line of lines) {
     const outcome = decide(line)
-    const key = `${line.documentRef}\u0000${line.lineRef}`
+    const key = keyOf(line.documentRef, line.lineRef)
     if (typeof outcome === "object") {
       result.rejections.push({ rowNumber: line.rowNumber, ...outcome })
       continue
     }
-    seenEvents.set(`${key}\u0000${line.documentRevision}`, line)
+    seenEvents.set(revisionKey(line.documentRef, line.lineRef, line.documentRevision), line)
     seenKeys.add(key)
     if (outcome === "duplicate") result.duplicates++
     else {

@@ -60,6 +60,7 @@ class ErrorPanel extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final copy = ref.watch(copyProvider);
     final ended = isSessionEnded(error);
+    final token = ended ? ref.read(sessionTokenProvider) : null;
     final failure = error;
     final reference = failure is ServiceRejected ? failure.correlationId : null;
     return Semantics(
@@ -82,7 +83,7 @@ class ErrorPanel extends ConsumerWidget {
             ],
             const SizedBox(height: Space.m),
             FilledButton(
-              onPressed: ended ? () => ref.read(sessionProvider.notifier).expire() : onRetry,
+              onPressed: token == null ? onRetry : () => ref.read(sessionProvider.notifier).expire(token),
               child: Text(copy.text(ended ? 'error.signInAgain' : 'common.retry')),
             ),
           ],

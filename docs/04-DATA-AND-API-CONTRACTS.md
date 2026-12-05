@@ -3,7 +3,7 @@
 Source of truth: `server/migrate.ts` (schema), `server/ingest/sales-export.ts` (import format), `server/routes.ts`
 (routes), `server/contracts.ts` (input shapes). This document describes them; the code wins on any difference.
 
-## 1. Data model (schema version 2)
+## 1. Data model (schema version 4)
 
 ```mermaid
 erDiagram
@@ -11,11 +11,13 @@ erDiagram
   business ||--o{ person : employs
   person ||--o{ location_grant : holds
   location ||--o{ location_grant : grants
-  person ||--o{ session : signs_in
+  person ||--o{ session : signs_in_to_IT
+  person ||--o| staff_identity : maps_to_issuer
   business ||--o{ data_source : enrolls
   data_source ||--o{ import_batch : delivers
   location ||--o{ import_batch : covers
   import_batch ||--o{ sales_fact : contains
+  import_batch ||--o{ import_receipt_alias : replays
   person ||--o{ report_snapshot : queries
   business { text id PK; int current_revision }
   location { text id PK; text code; text time_zone; text currency }
@@ -37,7 +39,7 @@ erDiagram
   characters and all other content remain significant. Version 1 hashes stay in place and exact old bytes
   can still find their receipt via their original digest. Event uniqueness also protects facts when an
   older noncanonical file is re-encoded and its original digest can no longer be matched.
-- **Repeated commit:** `UNIQUE (preview_id)`.
+- **Repeated commit:** `UNIQUE (preview_id)`. A confirmed duplicate preview aliases the original batch and stays available to the same authorized actor after preview cleanup.
 - **Revisions:** `UNIQUE (business_id, revision)`, and `superseded_revision > revision`.
 
 **Visibility.** A fact is visible at revision R when `revision ≤ R` and `superseded_revision IS NULL OR > R`.
@@ -56,7 +58,10 @@ observed amounts net to zero, returns unknown. Contributor counts and drill-down
 in `schema_migrations`. Version 2 adds declaration and rejected-day evidence without changing IDs,
 fact revisions, minor-unit amounts, or original receipts. Version 1 batches have no verified complete
 coverage under the new rules. An uncommitted version 1 preview must be regenerated. A database newer
-than the code is refused. Rollback means restoring a backup and restarting the previous service version.
+than the code is refused. Version 3 adds the duplicate receipt alias. Version 4 adds the operator-managed
+issuer-subject binding. Before cutover, preserve the batch IDs, facts, grants, snapshot rows and cursor key
+with [the PostgreSQL transfer](../tools/postgres-transfer.ts). For rollback after new writes, use the
+[cutover and recovery runbook](INFRASTRUCTURE-AND-COST.md#cutover-and-recovery).
 
 ## 2. `sales_export.v1` import format
 
@@ -101,6 +106,10 @@ ownership and location access. The client discards pending and displayed preview
 
 ## 3. REST routes
 
+For connected release, the API checks signed Supabase Auth access tokens and resolves roles from active
+staff bindings and grants. IT and HTTPS rehearsal use the local password routes. The session and member
+creation routes return 404 in the connected profile. Provider logout is sent directly to the approved issuer.
+
 Every response carries `Cache-Control: no-store` and an `X-Correlation-Id` header. Errors use one envelope:
 `{"error":{"code","message","correlationId","fieldErrors?":[{"field","reason"}]}}`. Messages are generic; clients
 localize by `code`.
@@ -127,7 +136,7 @@ localize by `code`.
 | --- | --- |
 | 400 | `INVALID_JSON`, `INVALID_PATH`, `INVALID_CURSOR` |
 | 401 | `UNAUTHENTICATED`, `INVALID_CREDENTIALS` |
-| 403 | `HOST_REJECTED`, `ORIGIN_REJECTED`, `ROLE_FORBIDDEN`, `DETAIL_FORBIDDEN` |
+| 403 | `ACCESS_NOT_PROVISIONED`, `HOST_REJECTED`, `ORIGIN_REJECTED`, `ROLE_FORBIDDEN`, `DETAIL_FORBIDDEN` |
 | 404 | `ROUTE_UNAVAILABLE`, `LOCATION_UNAVAILABLE`, `SOURCE_UNAVAILABLE`, `PREVIEW_UNAVAILABLE`, `SNAPSHOT_UNAVAILABLE`, `GRANT_UNAVAILABLE` |
 | 409 | `BOOTSTRAP_CLOSED`, `LOCATION_CODE_TAKEN`, `LOGIN_TAKEN`, `PREVIEW_STALE`, `IMPORT_DECLARATION_CONFLICT`, `REVISION_CONFLICT` |
 | 410 | `PREVIEW_EXPIRED`, `SNAPSHOT_EXPIRED` |
@@ -140,9 +149,20 @@ localize by `code`.
 
 **Series response.**
 
-- `points[].valueMinor` is `null` exactly when that day's `coverage` is `missing`. The client rejects any response
-  that breaks this rule.
-- `totalMinor` is `null` when any point is missing or when a partial period has an observed net of zero.
+- `points[].observationCoverage` describes the evidence for this currency and day. Complete days have a verified
+  amount, including zero. Partial days have contributing facts and incomplete coverage. Their nonzero amounts
+  are provisional and an offsetting partial day carries `valueMinor: null`. Missing days carry no facts and no
+  amount. The period's top-level coverage counts apply to the selected currencies together.
+- The legacy `points[].coverage` still pairs `missing` with `valueMinor: null` for installed v1 clients. Updated
+  clients use `observationCoverage` and infer partial coverage from a positive `contributors` count on a legacy
+  null point when the additive field is absent. The route, formula version, snapshots and SQLite schema are
+  compatible in either client/server upgrade order.
+- `totalMinor` is `null` when any daily amount is unknown or a partial period's observed net sums to zero.
+  A nonzero total spanning partial days is an observed amount.
+- `sourceWatermarks` list up to 20 sources at the selected location and snapshot revision, independently of the
+  date and currency filters. `lastIngestAt` is the last batch commit timestamp for that source. The legacy keys
+  `coveredFrom` and `coveredToExclusive` are the minimum imported start and maximum exclusive end. These
+  endpoints can enclose gaps. The app displays the latter as an inclusive end date.
 - The location's own currency always comes first; other currencies follow in alphabetical order.
 
 An OpenAPI 3.1 file is not written yet (see the backlog).

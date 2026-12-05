@@ -7,17 +7,17 @@ import { readableLocations, requireRole } from "./access.ts"
 import { hashPassword } from "./credentials.ts"
 import type { Principal } from "./sessions.ts"
 
-function actorAudit(db: Database, actor: Principal, action: string, target: string, now: Clock) {
-  audit(db, { businessId: actor.businessId, actorId: actor.personId, action, target, result: "ok" }, now)
+async function actorAudit(db: Database, actor: Principal, action: string, target: string, now: Clock) {
+  await audit(db, { businessId: actor.businessId, actorId: actor.personId, action, target, result: "ok" }, now)
 }
 
-export function addLocation(db: Database, actor: Principal, raw: unknown, now: Clock) {
+export async function addLocation(db: Database, actor: Principal, raw: unknown, now: Clock) {
   requireRole(actor, "owner")
   const input = parseInput(locationInput, raw)
   const id = randomUUID()
   try {
-    transact(db, () => {
-      run(
+    await transact(db, async () => {
+      await run(
         db,
         "INSERT INTO location (id, business_id, code, name, time_zone, currency, created_at) VALUES (?,?,?,?,?,?,?)",
         id,
@@ -28,7 +28,7 @@ export function addLocation(db: Database, actor: Principal, raw: unknown, now: C
         input.currency,
         now().toISOString(),
       )
-      actorAudit(db, actor, "location.create", id, now)
+      await actorAudit(db, actor, "location.create", id, now)
     })
   } catch (error) {
     if (isUniqueViolation(error)) throw new Failure(409, "LOCATION_CODE_TAKEN")
@@ -44,9 +44,9 @@ export async function addMember(db: Database, actor: Principal, raw: unknown, no
   const id = randomUUID()
   const at = now().toISOString()
   try {
-    transact(db, () => {
+    await transact(db, async () => {
       for (const locationId of new Set(input.locationIds)) {
-        const owned = one(
+        const owned = await one(
           db,
           "SELECT 1 FROM location WHERE id = ? AND business_id = ?",
           locationId,
@@ -54,7 +54,7 @@ export async function addMember(db: Database, actor: Principal, raw: unknown, no
         )
         allow(owned, 404, "LOCATION_UNAVAILABLE")
       }
-      run(
+      await run(
         db,
         `INSERT INTO person (id, business_id, login, display_name, role, password_hash, created_at)
          VALUES (?,?,?,?,?,?,?)`,
@@ -67,7 +67,7 @@ export async function addMember(db: Database, actor: Principal, raw: unknown, no
         at,
       )
       for (const locationId of new Set(input.locationIds)) {
-        run(
+        await run(
           db,
           "INSERT INTO location_grant (person_id, location_id, granted_at) VALUES (?,?,?)",
           id,
@@ -75,7 +75,7 @@ export async function addMember(db: Database, actor: Principal, raw: unknown, no
           at,
         )
       }
-      actorAudit(db, actor, "member.create", id, now)
+      await actorAudit(db, actor, "member.create", id, now)
     })
   } catch (error) {
     if (isUniqueViolation(error)) throw new Failure(409, "LOGIN_TAKEN")
@@ -84,10 +84,16 @@ export async function addMember(db: Database, actor: Principal, raw: unknown, no
   return { id }
 }
 
-export function revokeGrant(db: Database, actor: Principal, personId: string, locationId: string, now: Clock) {
+export async function revokeGrant(
+  db: Database,
+  actor: Principal,
+  personId: string,
+  locationId: string,
+  now: Clock,
+) {
   requireRole(actor, "owner")
-  transact(db, () => {
-    const result = run(
+  await transact(db, async () => {
+    const result = await run(
       db,
       `UPDATE location_grant SET revoked_at = ?
        WHERE person_id = ? AND location_id = ? AND revoked_at IS NULL
@@ -98,39 +104,41 @@ export function revokeGrant(db: Database, actor: Principal, personId: string, lo
       actor.businessId,
     )
     allow(result.changes === 1, 404, "GRANT_UNAVAILABLE")
-    actorAudit(db, actor, "grant.revoke", `${personId}:${locationId}`, now)
+    await actorAudit(db, actor, "grant.revoke", `${personId}:${locationId}`, now)
   })
 }
 
 /** What the signed-in person may see and do. Capabilities are hints for UI; the server enforces each one. */
-export function describeScope(db: Database, principal: Principal) {
-  const person = one<{ display_name: string; business_name: string }>(
+export async function describeScope(db: Database, principal: Principal) {
+  const person = await one<{ display_name: string; business_name: string }>(
     db,
     "SELECT p.display_name, b.name AS business_name FROM person p JOIN business b ON b.id = p.business_id WHERE p.id = ?",
     principal.personId,
   )
   allow(person, 401, "UNAUTHENTICATED")
-  const locations = readableLocations(db, principal).map((location) => {
-    const coverage = one<{ from_date: string | null; to_date: string | null; last_ingest: string | null }>(
-      db,
-      `SELECT min(coverage_from) AS from_date, max(coverage_to_exclusive) AS to_date, max(committed_at) AS last_ingest
+  const locations = await Promise.all(
+    (await readableLocations(db, principal)).map(async (location) => {
+      const coverage = await one<{ from_date: string | null; to_date: string | null; last_ingest: string | null }>(
+        db,
+        `SELECT min(coverage_from) AS from_date, max(coverage_to_exclusive) AS to_date, max(committed_at) AS last_ingest
        FROM import_batch WHERE location_id = ?`,
-      location.id,
-    )
-    return {
-      id: location.id,
-      code: location.code,
-      name: location.name,
-      timeZone: location.time_zone,
-      currency: location.currency,
-      coverage: coverage?.from_date
-        ? { from: coverage.from_date, toExclusive: coverage.to_date, lastIngestAt: coverage.last_ingest }
-        : null,
-    }
-  })
+        location.id,
+      )
+      return {
+        id: location.id,
+        code: location.code,
+        name: location.name,
+        timeZone: location.time_zone,
+        currency: location.currency,
+        coverage: coverage?.from_date
+          ? { from: coverage.from_date, toExclusive: coverage.to_date, lastIngestAt: coverage.last_ingest }
+          : null,
+      }
+    }),
+  )
   const owner = principal.role === "owner"
   const sources = owner
-    ? many<{ id: string; kind: string; name: string }>(
+    ? await many<{ id: string; kind: string; name: string }>(
         db,
         "SELECT id, kind, name FROM data_source WHERE business_id = ? ORDER BY name LIMIT 50",
         principal.businessId,

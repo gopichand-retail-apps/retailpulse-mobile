@@ -17,7 +17,8 @@ dependencies:
   flutter_secure_storage: 11.2.0
   file_selector: 1.1.0
   intl: 0.20.3
-
+  gotrue: 2.25.0
+  flutter_web_auth_2: 6.1.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -56,31 +54,43 @@ class _OverviewPageState extends ConsumerState<OverviewPage> {
     });
   }
 
-  void _refresh() {
-    unawaited(ref.read(sessionProvider.notifier).refreshScope());
-    ref.invalidate(seriesProvider);
+  Future<void> _refresh() async {
+    final reload = await ref.read(sessionProvider.notifier).refreshScope();
+    if (reload && mounted) ref.invalidate(seriesProvider);
   }
 
   Future<void> _openFilters(List<String> currencies) async {
+    final session = ref.read(sessionProvider).value;
     final current = ref.read(reportFilterProvider);
-    if (current == null) return;
+    if (session == null || current == null) return;
     final chosen = await showModalBottomSheet<ReportFilter>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => FilterSheet(scope: widget.scope, current: current, currencies: currencies),
     );
-    if (chosen != null) ref.read(reportFilterProvider.notifier).apply(chosen);
+    if (chosen != null && _stillHasAccess(session)) {
+      ref.read(reportFilterProvider.notifier).apply(chosen);
+    }
   }
 
   Future<void> _openImport() async {
-    final imported = await Navigator.of(context).push<ReportFilter>(
-      MaterialPageRoute(builder: (_) => ImportPage(scope: widget.scope)),
-    );
-    if (imported == null || !mounted) return;
-    unawaited(ref.read(sessionProvider.notifier).refreshScope());
+    final session = ref.read(sessionProvider).value;
+    if (session == null || !session.scope.canImport) return;
+    final imported = await Navigator.of(context)
+        .push<ReportFilter>(MaterialPageRoute(builder: (_) => ImportPage(scope: widget.scope)));
+    if (imported == null || !_stillHasAccess(session)) return;
+    await ref.read(sessionProvider.notifier).refreshScope();
+    if (!_stillHasAccess(session)) return;
+    final previous = ref.read(reportFilterProvider);
     ref.read(reportFilterProvider.notifier).apply(imported);
-    ref.invalidate(seriesProvider);
+    if (imported == previous) ref.invalidate(seriesProvider);
+  }
+
+  bool _stillHasAccess(Session originating) {
+    if (!mounted) return false;
+    final active = ref.read(sessionProvider).value;
+    return active != null && active.loginKey == originating.loginKey && active.scope.hasSameAccessAs(originating.scope);
   }
 
   @override
@@ -116,7 +126,7 @@ class _OverviewPageState extends ConsumerState<OverviewPage> {
         child: widget.scope.locations.isEmpty
             ? Padding(padding: const EdgeInsets.all(Space.l), child: Text(copy.text('overview.noLocations')))
             : RefreshIndicator(
-                onRefresh: () async => _refresh(),
+                onRefresh: _refresh,
                 child: series.when(
                   skipLoadingOnRefresh: false,
                   data: (value) => value == null
@@ -181,9 +191,8 @@ class _ReportBody extends ConsumerWidget {
         const SizedBox(height: Space.l),
         if (report.detailAllowed && scope.canDrill)
           FilledButton.tonal(
-            onPressed: () => Navigator.of(
-              context,
-            ).push(MaterialPageRoute<void>(builder: (_) => DrillDownPage(report: report))),
+            onPressed: () =>
+                Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => DrillDownPage(report: report))),
             child: Text(copy.text('drill.open')),
           )
         else
@@ -264,7 +273,10 @@ class _StatusBlock extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: TextStyle(color: style.color, fontWeight: FontWeight.w600)),
+                Text(
+                  title,
+                  style: TextStyle(color: style.color, fontWeight: FontWeight.w600),
+                ),
                 Text(detail),
               ],
             ),
@@ -315,16 +327,21 @@ class _Freshness extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (final mark in report.watermarks)
+        for (final mark in report.watermarks) ...[
           Text(
-            copy.text('freshness.import', {
-              'time': formatInstant(copy, mark.lastIngestAt),
-              'source': mark.sourceName,
-              'from': mark.coveredFrom,
-              'through': throughDate(mark.coveredToExclusive),
+            copy.text('freshness.import', {'time': formatInstant(copy, mark.lastIngestAt), 'source': mark.sourceName}),
+            style: muted,
+          ),
+          Text(
+            copy.text('freshness.bounds', {
+              'location': report.location.name,
+              'from': mark.earliestImportFrom,
+              'through': throughDate(mark.latestImportToExclusive),
             }),
             style: muted,
           ),
+          const SizedBox(height: Space.s),
+        ],
         Text(
           copy.text('freshness.generated', {
             'time': formatInstant(copy, report.generatedAt),

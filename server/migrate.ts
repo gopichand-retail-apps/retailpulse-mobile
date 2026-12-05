@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto"
-import { type Database, one, run, transact } from "./db.ts"
+import type { DatabaseSync } from "node:sqlite"
+import { sqliteOne as one } from "./db.ts"
 
 /**
  * Versioned, forward-only migrations. Each entry runs once inside one transaction. Never edit an applied
  * entry; add a new version instead (expand, backfill, then contract in a later release).
  */
-const migrations: { version: number; sql: string }[] = [
+export const migrations: { version: number; sql: string }[] = [
   {
     version: 1,
     sql: `
@@ -165,11 +166,35 @@ ALTER TABLE import_batch ADD COLUMN complete_coverage INTEGER NOT NULL DEFAULT 0
 ALTER TABLE import_batch ADD COLUMN blocked_days_json TEXT;
 `,
   },
+  {
+    version: 3,
+    sql: `
+CREATE TABLE import_receipt_alias (
+  preview_id TEXT PRIMARY KEY,
+  batch_id TEXT NOT NULL REFERENCES import_batch(id),
+  person_id TEXT NOT NULL REFERENCES person(id),
+  file_sha256 TEXT NOT NULL
+);
+`,
+  },
+  {
+    version: 4,
+    sql: `
+CREATE TABLE staff_identity (
+  issuer TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  person_id TEXT NOT NULL UNIQUE REFERENCES person(id),
+  linked_at TEXT NOT NULL,
+  revoked_at TEXT,
+  PRIMARY KEY (issuer, subject)
+);
+`,
+  },
 ]
 
 export const schemaVersion = migrations.length
 
-export function currentSchemaVersion(db: Database): number {
+export function currentSchemaVersion(db: DatabaseSync): number {
   const exists = one<{ n: number }>(
     db,
     "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
@@ -178,23 +203,26 @@ export function currentSchemaVersion(db: Database): number {
   return one<{ v: number }>(db, "SELECT coalesce(max(version), 0) AS v FROM schema_migrations")?.v ?? 0
 }
 
-export function migrate(db: Database, now: () => Date = () => new Date()): number {
+export function migrate(db: DatabaseSync, now: () => Date = () => new Date()): number {
   db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
   const applied = currentSchemaVersion(db)
   if (applied > schemaVersion)
     throw new Error(`Database schema ${applied} is newer than this service (${schemaVersion}).`)
   for (const migration of migrations.filter((entry) => entry.version > applied)) {
-    transact(db, () => {
+    db.exec("BEGIN IMMEDIATE")
+    try {
       db.exec(migration.sql)
       if (migration.version === 1)
-        run(db, "INSERT INTO server_secret (id, cursor_key) VALUES (1, ?)", randomBytes(32))
-      run(
-        db,
-        "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+        db.prepare("INSERT INTO server_secret (id, cursor_key) VALUES (1, ?)").run(randomBytes(32))
+      db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(
         migration.version,
         now().toISOString(),
       )
-    })
+      db.exec("COMMIT")
+    } catch (error) {
+      db.exec("ROLLBACK")
+      throw error
+    }
   }
   return schemaVersion
 }

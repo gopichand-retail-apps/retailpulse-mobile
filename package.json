@@ -18,11 +18,14 @@
     "coverage": "node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=server/**/*.ts --test-coverage-exclude=server/main.ts --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=90 tests/*.test.ts"
   },
   "dependencies": {
+    "jose": "6.2.19",
+    "pg": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@types/node": "24.13.2",
+    "@types/pg": "8.23.1",
     "typescript": "6.0.3"
   }
 }

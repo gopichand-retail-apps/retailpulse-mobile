@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { afterEach, beforeEach, describe, test } from "node:test"
+import { openDatabase } from "../server/db.ts"
 import { Failure } from "../server/failure.ts"
 import { revokeGrant } from "../server/identity/directory.ts"
 import { commitImport, previewImport } from "../server/ingest/imports.ts"
@@ -11,12 +12,12 @@ import { createWorld, exportOf, fixtureS01, type World } from "./support/world.t
 const fails = (status: number, code: string) => (error: unknown) =>
   error instanceof Failure && error.status === status && error.code === code
 
-function importS01(
+async function importS01(
   world: World,
   csv = fixtureS01,
   coverage?: { coverageFrom: string; coverageToExclusive: string },
 ) {
-  const preview = previewImport(
+  const preview = await previewImport(
     world.db,
     world.owner,
     {
@@ -29,10 +30,10 @@ function importS01(
     },
     world.clock.now,
   )
-  return { preview, receipt: commitImport(world.db, world.owner, preview.previewId, world.clock.now) }
+  return { preview, receipt: await commitImport(world.db, world.owner, preview.previewId, world.clock.now) }
 }
 
-const usdPoints = (series: ReturnType<typeof netSalesSeries>) =>
+const usdPoints = (series: Awaited<ReturnType<typeof netSalesSeries>>) =>
   series.currencies
     .find((entry) => entry.currency === "USD")
     ?.points.map((point) => [point.start, point.valueMinor])
@@ -44,8 +45,8 @@ describe("net merchandise sales from an imported export", () => {
   })
   afterEach(() => world.close())
 
-  test("preview classifies accepted, duplicate and rejected rows with per-currency totals", () => {
-    const preview = previewImport(
+  test("preview classifies accepted, duplicate and rejected rows with per-currency totals", async () => {
+    const preview = await previewImport(
       world.db,
       world.owner,
       {
@@ -71,7 +72,7 @@ describe("net merchandise sales from an imported export", () => {
       { rowNumber: 10, reason: "unmapped_original", field: "original_line_id" },
     ])
     assert.match(preview.fileSha256, /^[0-9a-f]{64}$/)
-    const before = netSalesSeries(
+    const before = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-02", toLocalExclusive: "2026-11-07" },
@@ -80,11 +81,11 @@ describe("net merchandise sales from an imported export", () => {
     assert.equal(before.completeness, "missing", "a preview must not change the visible report")
   })
 
-  test("reconciles the hand-calculated fixture: verified zero days, currency separation and totals", () => {
-    const { receipt } = importS01(world)
+  test("reconciles the hand-calculated fixture: verified zero days, currency separation and totals", async () => {
+    const { receipt } = await importS01(world)
     assert.equal(receipt.revision, 1)
     assert.equal(receipt.replayed, false)
-    const series = netSalesSeries(
+    const series = await netSalesSeries(
       world.db,
       world.manager,
       { locationId: world.s01, fromLocal: "2026-11-02", toLocalExclusive: "2026-11-06" },
@@ -110,9 +111,9 @@ describe("net merchandise sales from an imported export", () => {
     )
   })
 
-  test("uncovered days are missing, not zero, and withhold the period total", () => {
-    importS01(world)
-    const series = netSalesSeries(
+  test("uncovered days are missing, not zero, and withhold the period total", async () => {
+    await importS01(world)
+    const series = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-01", toLocalExclusive: "2026-11-08" },
@@ -125,20 +126,28 @@ describe("net merchandise sales from an imported export", () => {
     assert.deepEqual(usd?.points[0], {
       start: "2026-11-01",
       coverage: "missing",
+      observationCoverage: "missing",
       valueMinor: null,
       contributors: 0,
     })
-    assert.deepEqual(usd?.points[3], { start: "2026-11-04", coverage: "complete", valueMinor: 0, contributors: 0 })
+    assert.deepEqual(usd?.points[3], {
+      start: "2026-11-04",
+      coverage: "complete",
+      observationCoverage: "complete",
+      valueMinor: 0,
+      contributors: 0,
+    })
     assert.deepEqual(usd?.points[5], {
       start: "2026-11-06",
       coverage: "missing",
+      observationCoverage: "missing",
       valueMinor: null,
       contributors: 0,
     })
   })
 
-  test("a sale of 1000 and its return of -200 net to 800 in the same currency", () => {
-    importS01(
+  test("a sale of 1000 and its return of -200 net to 800 in the same currency", async () => {
+    await importS01(
       world,
       exportOf(
         "A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,",
@@ -147,7 +156,7 @@ describe("net merchandise sales from an imported export", () => {
       ),
       { coverageFrom: "2026-11-20", coverageToExclusive: "2026-11-21" },
     )
-    const series = netSalesSeries(
+    const series = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-20", toLocalExclusive: "2026-11-21" },
@@ -162,8 +171,8 @@ describe("net merchandise sales from an imported export", () => {
     )
   })
 
-  test("a covered export without returns is partial and says so", () => {
-    const preview = previewImport(
+  test("a covered export without returns is partial and says so", async () => {
+    const preview = await previewImport(
       world.db,
       world.owner,
       {
@@ -175,8 +184,8 @@ describe("net merchandise sales from an imported export", () => {
       world.clock.now,
     )
     assert.deepEqual([preview.coverageFrom, preview.coverageToExclusive], ["2026-11-20", "2026-11-21"])
-    commitImport(world.db, world.owner, preview.previewId, world.clock.now)
-    const series = netSalesSeries(
+    await commitImport(world.db, world.owner, preview.previewId, world.clock.now)
+    const series = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-20", toLocalExclusive: "2026-11-21" },
@@ -186,14 +195,164 @@ describe("net merchandise sales from an imported export", () => {
     assert.deepEqual(series.currencies[0]?.points[0], {
       start: "2026-11-20",
       coverage: "partial",
+      observationCoverage: "partial",
       valueMinor: 1000,
       contributors: 1,
     })
   })
 
-  test("re-importing the same file is a no-op that returns the original receipt", () => {
-    const first = importS01(world)
-    const again = importS01(world)
+  test("offsetting facts are evidence even when the final net is unknown", async () => {
+    const partial = await previewImport(
+      world.db,
+      world.owner,
+      {
+        sourceId: world.sourceId,
+        locationId: world.s01,
+        includesReturns: true,
+        csv: exportOf(
+          "A1,1,L1,sale,S01,2026-11-02,SKU-A,USD,500,net_ex_tax,,",
+          "R1,1,L1,return,S01,2026-11-02,SKU-A,USD,-500,net_ex_tax,A1,L1",
+          "A3,1,L1,sale,S01,2026-11-06,SKU-A,USD,125,net_ex_tax,,",
+        ),
+      },
+      world.clock.now,
+    )
+    const receipt = await commitImport(world.db, world.owner, partial.previewId, world.clock.now)
+    assert.deepEqual(receipt.totals, [{ currency: "USD", lines: 3, netMinor: 125 }])
+    await importS01(
+      world,
+      exportOf(
+        "A2,1,L1,sale,S01,2026-11-03,SKU-A,USD,500,net_ex_tax,,",
+        "R2,1,L1,return,S01,2026-11-03,SKU-A,USD,-500,net_ex_tax,A2,L1",
+      ),
+      { coverageFrom: "2026-11-03", coverageToExclusive: "2026-11-05" },
+    )
+    const report = async (fromLocal: string, toLocalExclusive: string) =>
+      await netSalesSeries(
+        world.db,
+        world.manager,
+        { locationId: world.s01, fromLocal, toLocalExclusive, currency: "USD" },
+        world.clock.now,
+      )
+    const all = await report("2026-11-02", "2026-11-07")
+    assert.deepEqual(all.coverage, { completeDays: 2, partialDays: 2, missingDays: 1 })
+    const usd = all.currencies[0]
+    assert.deepEqual(
+      usd?.points.map(({ coverage, observationCoverage, valueMinor, contributors }) => [
+        coverage,
+        observationCoverage,
+        valueMinor,
+        contributors,
+      ]),
+      [
+        ["missing", "partial", null, 2],
+        ["complete", "complete", 0, 2],
+        ["complete", "complete", 0, 0],
+        ["missing", "missing", null, 0],
+        ["partial", "partial", 125, 1],
+      ],
+    )
+    assert.equal(usd?.totalMinor, null)
+    const offsetting = await report("2026-11-02", "2026-11-03")
+    assert.equal(offsetting.currencies[0]?.totalMinor, null)
+    assert.equal((await report("2026-11-03", "2026-11-05")).currencies[0]?.totalMinor, 0)
+    assert.equal((await report("2026-11-06", "2026-11-07")).currencies[0]?.totalMinor, 125)
+    const reopened = openDatabase(world.file.path)
+    try {
+      const rows = await netSalesRows(
+        reopened,
+        world.manager,
+        { snapshotId: offsetting.snapshotId },
+        world.clock.now,
+      )
+      assert.deepEqual(
+        rows.rows.map((row) => [row.kind, row.netMinor, row.originalDocumentRef]),
+        [
+          ["sale", 500, null],
+          ["return", -500, "A1"],
+        ],
+      )
+    } finally {
+      reopened.close()
+    }
+  })
+
+  test("freshness keeps each source's import time and bounds across covered days and gaps", async () => {
+    await importS01(world, exportOf("A1,1,L1,sale,S01,2026-11-02,SKU-A,USD,500,net_ex_tax,,"), {
+      coverageFrom: "2026-11-02",
+      coverageToExclusive: "2026-11-03",
+    })
+    world.clock.advance(60_000)
+    const secondSourceId = randomUUID()
+    const secondSourceTime = world.clock.now().toISOString()
+    world.db
+      .prepare(
+        "INSERT INTO data_source (id, business_id, kind, name, created_at) VALUES (?,?,'sales_export_v1',?,?)",
+      )
+      .run(secondSourceId, world.owner.businessId, "Second export", secondSourceTime)
+    const secondSource = await previewImport(
+      world.db,
+      world.owner,
+      {
+        sourceId: secondSourceId,
+        locationId: world.s01,
+        includesReturns: true,
+        completeCoverage: true,
+        coverageFrom: "2026-11-12",
+        coverageToExclusive: "2026-11-13",
+        csv: exportOf("B1,1,L1,sale,S01,2026-11-12,SKU-A,USD,250,net_ex_tax,,"),
+      },
+      world.clock.now,
+    )
+    await commitImport(world.db, world.owner, secondSource.previewId, world.clock.now)
+    world.clock.advance(60_000)
+    const latest = world.clock.now().toISOString()
+    await importS01(world, exportOf("A2,1,L1,sale,S01,2026-11-09,SKU-A,USD,900,net_ex_tax,,"), {
+      coverageFrom: "2026-11-09",
+      coverageToExclusive: "2026-11-10",
+    })
+
+    const days = [
+      ["2026-11-02", "2026-11-03", "complete", 500],
+      ["2026-11-05", "2026-11-06", "missing", null],
+      ["2026-11-09", "2026-11-10", "complete", 900],
+      ["2026-11-12", "2026-11-13", "complete", 250],
+      ["2026-11-14", "2026-11-15", "missing", null],
+    ] as const
+    for (const [fromLocal, toLocalExclusive, completeness, total] of days) {
+      const report = await netSalesSeries(
+        world.db,
+        world.viewer,
+        { locationId: world.s01, fromLocal, toLocalExclusive },
+        world.clock.now,
+      )
+      assert.deepEqual(
+        [report.fromLocal, report.toLocalExclusive, report.completeness],
+        [fromLocal, toLocalExclusive, completeness],
+      )
+      assert.equal(report.currencies[0]?.totalMinor, total)
+      assert.deepEqual(report.sourceWatermarks, [
+        {
+          sourceId: world.sourceId,
+          sourceName: "Register export",
+          coveredFrom: "2026-11-02",
+          coveredToExclusive: "2026-11-10",
+          lastIngestAt: latest,
+        },
+        {
+          sourceId: secondSourceId,
+          sourceName: "Second export",
+          coveredFrom: "2026-11-12",
+          coveredToExclusive: "2026-11-13",
+          lastIngestAt: secondSourceTime,
+        },
+      ])
+    }
+  })
+
+  test("re-importing the same file is a no-op that returns the original receipt", async () => {
+    const first = await importS01(world)
+    const again = await importS01(world)
     assert.equal(again.preview.alreadyImportedBatchId, first.receipt.batchId)
     assert.equal(again.preview.counts.accepted, 0)
     assert.equal(again.receipt.batchId, first.receipt.batchId)
@@ -202,13 +361,13 @@ describe("net merchandise sales from an imported export", () => {
     assert.equal(facts.n, 6)
     const business = world.db.prepare("SELECT current_revision AS r FROM business").get() as { r: number }
     assert.equal(business.r, 1)
-    assert.deepEqual(commitImport(world.db, world.owner, first.preview.previewId, world.clock.now), {
+    assert.deepEqual(await commitImport(world.db, world.owner, first.preview.previewId, world.clock.now), {
       ...first.receipt,
       replayed: true,
     })
   })
 
-  test("a sparse export leaves an empty Tuesday unknown and changed declarations cannot replay", () => {
+  test("a sparse export leaves an empty Tuesday unknown and changed declarations cannot replay", async () => {
     const input = {
       sourceId: world.sourceId,
       locationId: world.s01,
@@ -219,9 +378,9 @@ describe("net merchandise sales from an imported export", () => {
       includesReturns: true,
     }
     const coverage = { coverageFrom: "2026-11-02", coverageToExclusive: "2026-11-05" }
-    const sparse = previewImport(world.db, world.owner, input, world.clock.now)
-    const original = commitImport(world.db, world.owner, sparse.previewId, world.clock.now)
-    const series = netSalesSeries(
+    const sparse = await previewImport(world.db, world.owner, input, world.clock.now)
+    const original = await commitImport(world.db, world.owner, sparse.previewId, world.clock.now)
+    const series = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: coverage.coverageFrom, toLocalExclusive: coverage.coverageToExclusive },
@@ -233,17 +392,22 @@ describe("net merchandise sales from an imported export", () => {
       ["2026-11-04", 3000],
     ])
     assert.equal(series.currencies[0]?.totalMinor, null)
-    assert.throws(
-      () =>
-        previewImport(world.db, world.owner, { ...input, ...coverage, completeCoverage: true }, world.clock.now),
+    await assert.rejects(
+      async () =>
+        await previewImport(
+          world.db,
+          world.owner,
+          { ...input, ...coverage, completeCoverage: true },
+          world.clock.now,
+        ),
       fails(409, "IMPORT_DECLARATION_CONFLICT"),
     )
-    const identical = previewImport(world.db, world.owner, input, world.clock.now)
+    const identical = await previewImport(world.db, world.owner, input, world.clock.now)
     assert.equal(
-      commitImport(world.db, world.owner, identical.previewId, world.clock.now).batchId,
+      (await commitImport(world.db, world.owner, identical.previewId, world.clock.now)).batchId,
       original.batchId,
     )
-    const transportVariant = previewImport(
+    const transportVariant = await previewImport(
       world.db,
       world.owner,
       { ...input, csv: `\uFEFF${input.csv.replaceAll("\n", "\r\n")}` },
@@ -251,22 +415,22 @@ describe("net merchandise sales from an imported export", () => {
     )
     assert.equal(transportVariant.fileSha256, sparse.fileSha256)
     assert.equal(
-      commitImport(world.db, world.owner, transportVariant.previewId, world.clock.now).batchId,
+      (await commitImport(world.db, world.owner, transportVariant.previewId, world.clock.now)).batchId,
       original.batchId,
     )
     for (const changed of [{ includesReturns: false }, { ...coverage, coverageToExclusive: "2026-11-06" }]) {
-      assert.throws(
-        () => previewImport(world.db, world.owner, { ...input, ...changed }, world.clock.now),
+      await assert.rejects(
+        async () => await previewImport(world.db, world.owner, { ...input, ...changed }, world.clock.now),
         fails(409, "IMPORT_DECLARATION_CONFLICT"),
       )
     }
     assert.equal(world.db.prepare("SELECT count(*) AS n FROM sales_fact").get()?.n, 2)
   })
 
-  test("unlocatable rejections withhold all zeros, and outside dates do not block the declared window", () => {
+  test("unlocatable rejections withhold all zeros, and outside dates do not block the declared window", async () => {
     const coverage = { coverageFrom: "2026-11-02", coverageToExclusive: "2026-11-05" }
-    const series = () =>
-      netSalesSeries(
+    const series = async () =>
+      await netSalesSeries(
         world.db,
         world.owner,
         {
@@ -276,16 +440,16 @@ describe("net merchandise sales from an imported export", () => {
         },
         world.clock.now,
       )
-    importS01(world, exportOf("D1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,"), coverage)
-    assert.equal(series().coverage.completeDays, 3)
-    importS01(world, exportOf("missing,columns"), coverage)
-    assert.equal(series().coverage.missingDays, 3)
-    importS01(world, exportOf(), coverage)
-    assert.equal(series().coverage.completeDays, 3)
+    await importS01(world, exportOf("D1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,"), coverage)
+    assert.equal((await series()).coverage.completeDays, 3)
+    await importS01(world, exportOf("missing,columns"), coverage)
+    assert.equal((await series()).coverage.missingDays, 3)
+    await importS01(world, exportOf(), coverage)
+    assert.equal((await series()).coverage.completeDays, 3)
   })
 
-  test("an incomplete extract cannot turn a zero-valued fact or absent currency into verified zero", () => {
-    const preview = previewImport(
+  test("an incomplete extract cannot turn a zero-valued fact or absent currency into verified zero", async () => {
+    const preview = await previewImport(
       world.db,
       world.owner,
       {
@@ -296,8 +460,8 @@ describe("net merchandise sales from an imported export", () => {
       },
       world.clock.now,
     )
-    commitImport(world.db, world.owner, preview.previewId, world.clock.now)
-    const series = netSalesSeries(
+    await commitImport(world.db, world.owner, preview.previewId, world.clock.now)
+    const series = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-02", toLocalExclusive: "2026-11-03" },
@@ -305,7 +469,7 @@ describe("net merchandise sales from an imported export", () => {
     )
     assert.deepEqual(usdPoints(series), [["2026-11-02", null]])
     assert.equal(series.currencies[0]?.contributors, 1)
-    const euro = netSalesSeries(
+    const euro = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-02", toLocalExclusive: "2026-11-03", currency: "EUR" },
@@ -314,7 +478,7 @@ describe("net merchandise sales from an imported export", () => {
     assert.equal(euro.currencies[0]?.points[0]?.valueMinor, null)
   })
 
-  test("schema 2 preserves legacy facts and raw file replay without inferring a completeness declaration", () => {
+  test("schema 2 preserves legacy facts and raw file replay without inferring a completeness declaration", async () => {
     const csv = fixtureS01.replace(/\r?\n/g, "\r\n")
     const input = {
       sourceId: world.sourceId,
@@ -324,9 +488,9 @@ describe("net merchandise sales from an imported export", () => {
       coverageFrom: "2026-11-02",
       coverageToExclusive: "2026-11-07",
     }
-    const preview = previewImport(world.db, world.owner, input, world.clock.now)
-    const batch = commitImport(world.db, world.owner, preview.previewId, world.clock.now)
-    const pending = previewImport(world.db, world.owner, { ...input, csv: `${csv}\n` }, world.clock.now)
+    const preview = await previewImport(world.db, world.owner, input, world.clock.now)
+    const batch = await commitImport(world.db, world.owner, preview.previewId, world.clock.now)
+    const pending = await previewImport(world.db, world.owner, { ...input, csv: `${csv}\n` }, world.clock.now)
     const rawHash = createHash("sha256").update(csv).digest("hex")
     world.db.prepare("UPDATE import_batch SET file_sha256 = ?").run(rawHash)
     world.db.exec(`
@@ -335,15 +499,17 @@ describe("net merchandise sales from an imported export", () => {
       ALTER TABLE import_preview DROP COLUMN complete_coverage;
       ALTER TABLE import_batch DROP COLUMN blocked_days_json;
       ALTER TABLE import_batch DROP COLUMN complete_coverage;
-      DELETE FROM schema_migrations WHERE version = 2;
+      DROP TABLE staff_identity;
+      DROP TABLE import_receipt_alias;
+      DELETE FROM schema_migrations WHERE version >= 2;
     `)
-    assert.equal(migrate(world.db, world.clock.now), 2)
-    assert.throws(
-      () => commitImport(world.db, world.owner, pending.previewId, world.clock.now),
+    assert.equal(migrate(world.db, world.clock.now), 4)
+    await assert.rejects(
+      async () => await commitImport(world.db, world.owner, pending.previewId, world.clock.now),
       fails(409, "PREVIEW_STALE"),
     )
-    const same = previewImport(world.db, world.owner, input, world.clock.now)
-    const replay = commitImport(world.db, world.owner, same.previewId, world.clock.now)
+    const same = await previewImport(world.db, world.owner, input, world.clock.now)
+    const replay = await commitImport(world.db, world.owner, same.previewId, world.clock.now)
     assert.equal(replay.batchId, batch.batchId)
     assert.equal(replay.fileSha256, same.fileSha256)
     const stored = world.db
@@ -356,7 +522,7 @@ describe("net merchandise sales from an imported export", () => {
         { currency: "USD", n: 5, net: 6049 },
       ],
     )
-    const report = netSalesSeries(
+    const report = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: input.coverageFrom, toLocalExclusive: input.coverageToExclusive },
@@ -367,15 +533,15 @@ describe("net merchandise sales from an imported export", () => {
     assert.equal(report.currencies[0]?.points[2]?.valueMinor, null)
   })
 
-  test("a later revision corrects a line while older snapshots keep their rows", () => {
-    importS01(world)
-    const before = netSalesSeries(
+  test("a later revision corrects a line while older snapshots keep their rows", async () => {
+    await importS01(world)
+    const before = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-05", toLocalExclusive: "2026-11-06" },
       world.clock.now,
     )
-    const correction = importS01(
+    const correction = await importS01(
       world,
       exportOf(
         "D1004,2,L1,sale,S01,2026-11-05,SKU-MUG-02,USD,800,net_ex_tax,,",
@@ -390,7 +556,7 @@ describe("net merchandise sales from an imported export", () => {
       { rowNumber: 4, reason: "changed_payload", field: "row" },
       { rowNumber: 5, reason: "invalid_revision", field: "document_revision" },
     ])
-    const after = netSalesSeries(
+    const after = await netSalesSeries(
       world.db,
       world.owner,
       { locationId: world.s01, fromLocal: "2026-11-05", toLocalExclusive: "2026-11-06" },
@@ -398,28 +564,28 @@ describe("net merchandise sales from an imported export", () => {
     )
     assert.equal(after.revision, 2)
     assert.equal(after.currencies[0]?.totalMinor, 800)
-    const oldRows = netSalesRows(world.db, world.owner, { snapshotId: before.snapshotId }, world.clock.now)
-    const newRows = netSalesRows(world.db, world.owner, { snapshotId: after.snapshotId }, world.clock.now)
+    const oldRows = await netSalesRows(world.db, world.owner, { snapshotId: before.snapshotId }, world.clock.now)
+    const newRows = await netSalesRows(world.db, world.owner, { snapshotId: after.snapshotId }, world.clock.now)
     const mug = (rows: typeof oldRows.rows) =>
       rows.filter((row) => row.documentRef === "D1004").map((r) => r.netMinor)
     assert.deepEqual(mug(oldRows.rows), [750])
     assert.deepEqual(mug(newRows.rows), [800])
     const day = { coverageFrom: "2026-11-05", coverageToExclusive: "2026-11-06" }
-    const resent = importS01(
+    const resent = await importS01(
       world,
       exportOf("D1004,1,L1,sale,S01,2026-11-05,SKU-MUG-02,USD,750,net_ex_tax,,"),
       day,
     )
     assert.deepEqual(resent.preview.counts, { accepted: 0, duplicate: 1, correction: 0, rejected: 0 })
-    importS01(world, exportOf("D7000,2,L1,sale,S01,2026-11-05,SKU-A,USD,5,net_ex_tax,,"), day)
-    const stale = importS01(world, exportOf("D7000,1,L1,sale,S01,2026-11-05,SKU-A,USD,5,net_ex_tax,,"), day)
+    await importS01(world, exportOf("D7000,2,L1,sale,S01,2026-11-05,SKU-A,USD,5,net_ex_tax,,"), day)
+    const stale = await importS01(world, exportOf("D7000,1,L1,sale,S01,2026-11-05,SKU-A,USD,5,net_ex_tax,,"), day)
     assert.deepEqual(stale.preview.rejections, [
       { rowNumber: 2, reason: "stale_revision", field: "document_revision" },
     ])
   })
 
-  test("rows outside the declared coverage are rejected and coverage is bounded", () => {
-    const preview = previewImport(
+  test("rows outside the declared coverage are rejected and coverage is bounded", async () => {
+    const preview = await previewImport(
       world.db,
       world.owner,
       {
@@ -439,13 +605,13 @@ describe("net merchandise sales from an imported export", () => {
       csv: exportOf(),
       includesReturns: true,
     }
-    assert.throws(
-      () => previewImport(world.db, world.owner, input, world.clock.now),
+    await assert.rejects(
+      async () => await previewImport(world.db, world.owner, input, world.clock.now),
       fails(422, "COVERAGE_REQUIRED"),
     )
-    assert.throws(
-      () =>
-        previewImport(
+    await assert.rejects(
+      async () =>
+        await previewImport(
           world.db,
           world.owner,
           { ...input, coverageFrom: "2026-01-01", coverageToExclusive: "2026-06-01" },
@@ -455,9 +621,9 @@ describe("net merchandise sales from an imported export", () => {
     )
   })
 
-  test("a commit whose facts do not reconcile rolls back and keeps the last snapshot", () => {
-    importS01(world)
-    const preview = previewImport(
+  test("a commit whose facts do not reconcile rolls back and keeps the last snapshot", async () => {
+    await importS01(world)
+    const preview = await previewImport(
       world.db,
       world.owner,
       {
@@ -471,8 +637,8 @@ describe("net merchandise sales from an imported export", () => {
     world.db
       .prepare("UPDATE import_preview SET expected_json=? WHERE id=?")
       .run(JSON.stringify([{ currency: "USD", lines: 1, netMinor: 999 }]), preview.previewId)
-    assert.throws(
-      () => commitImport(world.db, world.owner, preview.previewId, world.clock.now),
+    await assert.rejects(
+      async () => await commitImport(world.db, world.owner, preview.previewId, world.clock.now),
       fails(500, "RECONCILIATION_FAILED"),
     )
     const state = world.db
@@ -485,41 +651,41 @@ describe("net merchandise sales from an imported export", () => {
     assert.equal(audit.result, "reconciliation_failed")
   })
 
-  test("a preview overtaken by another commit is refused as stale", () => {
+  test("a preview overtaken by another commit is refused as stale", async () => {
     const csv = exportOf("A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,")
-    const make = (text: string) =>
-      previewImport(
+    const make = async (text: string) =>
+      await previewImport(
         world.db,
         world.owner,
         { sourceId: world.sourceId, locationId: world.s01, csv: text, includesReturns: true },
         world.clock.now,
       )
-    const first = make(csv)
-    const second = make(`${csv}\n`)
-    commitImport(world.db, world.owner, first.previewId, world.clock.now)
-    assert.throws(
-      () => commitImport(world.db, world.owner, second.previewId, world.clock.now),
+    const first = await make(csv)
+    const second = await make(`${csv}\n`)
+    await commitImport(world.db, world.owner, first.previewId, world.clock.now)
+    await assert.rejects(
+      async () => await commitImport(world.db, world.owner, second.previewId, world.clock.now),
       fails(409, "PREVIEW_STALE"),
     )
   })
 
-  test("previews expire", () => {
-    const preview = previewImport(
+  test("previews expire", async () => {
+    const preview = await previewImport(
       world.db,
       world.owner,
       { sourceId: world.sourceId, locationId: world.s01, csv: fixtureS01, includesReturns: true },
       world.clock.now,
     )
     world.clock.advance(16 * 60 * 1000)
-    assert.throws(
-      () => commitImport(world.db, world.owner, preview.previewId, world.clock.now),
+    await assert.rejects(
+      async () => await commitImport(world.db, world.owner, preview.previewId, world.clock.now),
       fails(410, "PREVIEW_EXPIRED"),
     )
   })
 
-  test("refuses conflicting lines, cross-location corrections and cross-currency returns", () => {
-    importS01(world)
-    const inS01 = previewImport(
+  test("refuses conflicting lines, cross-location corrections and cross-currency returns", async () => {
+    await importS01(world)
+    const inS01 = await previewImport(
       world.db,
       world.owner,
       {
@@ -542,7 +708,7 @@ describe("net merchandise sales from an imported export", () => {
       { rowNumber: 5, reason: "invalid_currency", field: "currency" },
       { rowNumber: 6, reason: "unmapped_original", field: "original_line_id" },
     ])
-    const moved = previewImport(
+    const moved = await previewImport(
       world.db,
       world.owner,
       {
@@ -561,25 +727,28 @@ describe("scoped reporting reads", () => {
   let world: World
   beforeEach(async () => {
     world = await createWorld()
-    importS01(world)
+    await importS01(world)
   })
   afterEach(() => world.close())
 
   const s01Query = (w: World) => ({ locationId: w.s01, fromLocal: "2026-11-02", toLocalExclusive: "2026-11-06" })
 
-  test("only owners import", () => {
+  test("only owners import", async () => {
     const input = { sourceId: world.sourceId, locationId: world.s01, csv: fixtureS01, includesReturns: true }
-    assert.throws(
-      () => previewImport(world.db, world.manager, input, world.clock.now),
+    await assert.rejects(
+      async () => await previewImport(world.db, world.manager, input, world.clock.now),
       fails(403, "ROLE_FORBIDDEN"),
     )
-    assert.throws(() => commitImport(world.db, world.viewer, "x", world.clock.now), fails(403, "ROLE_FORBIDDEN"))
+    await assert.rejects(
+      async () => await commitImport(world.db, world.viewer, "x", world.clock.now),
+      fails(403, "ROLE_FORBIDDEN"),
+    )
   })
 
-  test("a location manager cannot read an unassigned location", () => {
-    assert.throws(
-      () =>
-        netSalesSeries(
+  test("a location manager cannot read an unassigned location", async () => {
+    await assert.rejects(
+      async () =>
+        await netSalesSeries(
           world.db,
           world.manager,
           { locationId: world.s02, fromLocal: "2026-11-02", toLocalExclusive: "2026-11-03" },
@@ -589,18 +758,18 @@ describe("scoped reporting reads", () => {
     )
   })
 
-  test("a restricted viewer reads aggregates but never contributing rows", () => {
-    const series = netSalesSeries(world.db, world.viewer, s01Query(world), world.clock.now)
+  test("a restricted viewer reads aggregates but never contributing rows", async () => {
+    const series = await netSalesSeries(world.db, world.viewer, s01Query(world), world.clock.now)
     assert.equal(series.detailAllowed, false)
     assert.equal(series.currencies[0]?.totalMinor, 6049)
-    assert.throws(
-      () => netSalesRows(world.db, world.viewer, { snapshotId: series.snapshotId }, world.clock.now),
+    await assert.rejects(
+      async () => await netSalesRows(world.db, world.viewer, { snapshotId: series.snapshotId }, world.clock.now),
       fails(403, "DETAIL_FORBIDDEN"),
     )
   })
 
-  test("drill-down pages through exactly the snapshot's contributing rows", () => {
-    const series = netSalesSeries(
+  test("drill-down pages through exactly the snapshot's contributing rows", async () => {
+    const series = await netSalesSeries(
       world.db,
       world.manager,
       { ...s01Query(world), currency: "USD" },
@@ -610,7 +779,7 @@ describe("scoped reporting reads", () => {
       series.currencies.map((entry) => entry.currency),
       ["USD"],
     )
-    const first = netSalesRows(
+    const first = await netSalesRows(
       world.db,
       world.manager,
       { snapshotId: series.snapshotId, limit: 2 },
@@ -621,7 +790,7 @@ describe("scoped reporting reads", () => {
       ["D1001/L1", "D1001/L2"],
     )
     assert.ok(first.nextCursor)
-    const second = netSalesRows(
+    const second = await netSalesRows(
       world.db,
       world.manager,
       { snapshotId: series.snapshotId, cursor: first.nextCursor, limit: 10 },
@@ -639,9 +808,9 @@ describe("scoped reporting reads", () => {
     assert.equal(second.rows[0]?.originalDocumentRef, "D1001")
   })
 
-  test("drill-down rejects tampered cursors, other people's snapshots and expired snapshots", () => {
-    const series = netSalesSeries(world.db, world.manager, s01Query(world), world.clock.now)
-    const page = netSalesRows(
+  test("drill-down rejects tampered cursors, other people's snapshots and expired snapshots", async () => {
+    const series = await netSalesSeries(world.db, world.manager, s01Query(world), world.clock.now)
+    const page = await netSalesRows(
       world.db,
       world.manager,
       { snapshotId: series.snapshotId, limit: 1 },
@@ -649,9 +818,9 @@ describe("scoped reporting reads", () => {
     )
     const cursor = page.nextCursor ?? ""
     const tampered = `${cursor.slice(0, -1)}${cursor.endsWith("A") ? "B" : "A"}`
-    assert.throws(
-      () =>
-        netSalesRows(
+    await assert.rejects(
+      async () =>
+        await netSalesRows(
           world.db,
           world.manager,
           { snapshotId: series.snapshotId, cursor: tampered },
@@ -659,41 +828,59 @@ describe("scoped reporting reads", () => {
         ),
       fails(400, "INVALID_CURSOR"),
     )
-    assert.throws(
-      () => netSalesRows(world.db, world.owner, { snapshotId: series.snapshotId }, world.clock.now),
+    await assert.rejects(
+      async () => await netSalesRows(world.db, world.owner, { snapshotId: series.snapshotId }, world.clock.now),
       fails(404, "SNAPSHOT_UNAVAILABLE"),
     )
     world.clock.advance(16 * 60 * 1000)
-    assert.throws(
-      () => netSalesRows(world.db, world.manager, { snapshotId: series.snapshotId }, world.clock.now),
+    await assert.rejects(
+      async () => await netSalesRows(world.db, world.manager, { snapshotId: series.snapshotId }, world.clock.now),
       fails(410, "SNAPSHOT_EXPIRED"),
     )
   })
 
-  test("revoking a grant stops drill-down from an existing snapshot", () => {
-    const series = netSalesSeries(world.db, world.manager, s01Query(world), world.clock.now)
-    revokeGrant(world.db, world.owner, world.manager.personId, world.s01, world.clock.now)
-    assert.throws(
-      () => netSalesRows(world.db, world.manager, { snapshotId: series.snapshotId }, world.clock.now),
+  test("revoking a grant stops drill-down from an existing snapshot", async () => {
+    const series = await netSalesSeries(world.db, world.manager, s01Query(world), world.clock.now)
+    await revokeGrant(world.db, world.owner, world.manager.personId, world.s01, world.clock.now)
+    await assert.rejects(
+      async () => await netSalesRows(world.db, world.manager, { snapshotId: series.snapshotId }, world.clock.now),
       fails(404, "LOCATION_UNAVAILABLE"),
     )
   })
 
-  test("series queries validate their interval", () => {
+  test("series queries validate their interval", async () => {
     const bad = [
       { fromLocal: "2026-11-07", toLocalExclusive: "2026-11-02" },
       { fromLocal: "2026-02-30", toLocalExclusive: "2026-03-02" },
       { fromLocal: "2025-01-01", toLocalExclusive: "2026-11-02" },
     ]
     for (const interval of bad) {
-      assert.throws(
-        () => netSalesSeries(world.db, world.owner, { locationId: world.s01, ...interval }, world.clock.now),
+      await assert.rejects(
+        async () =>
+          await netSalesSeries(world.db, world.owner, { locationId: world.s01, ...interval }, world.clock.now),
         fails(422, "INTERVAL_INVALID"),
       )
     }
-    assert.throws(
-      () => netSalesSeries(world.db, world.owner, { ...s01Query(world), currency: "usd" }, world.clock.now),
+    await assert.rejects(
+      async () =>
+        await netSalesSeries(world.db, world.owner, { ...s01Query(world), currency: "usd" }, world.clock.now),
       fails(422, "CURRENCY_INVALID"),
     )
   })
+})
+
+test("a duplicate preview can recover its receipt after the preview is purged", async () => {
+  const world = await createWorld()
+  try {
+    const first = await importS01(world)
+    const repeat = await importS01(world)
+    assert.equal(repeat.receipt.batchId, first.receipt.batchId)
+    world.db.prepare("DELETE FROM import_preview WHERE id = ?").run(repeat.preview.previewId)
+    assert.equal(
+      (await commitImport(world.db, world.owner, repeat.preview.previewId, world.clock.now)).batchId,
+      first.receipt.batchId,
+    )
+  } finally {
+    world.close()
+  }
 })
