@@ -42,12 +42,14 @@ async function race(world: World, previewIds: string[]): Promise<Outcome[]> {
 
 describe("overlapping commits on separate SQLite connections", () => {
   let world: World
-  const preview = (csv: string, includesReturns = true) =>
-    previewImport(
-      world.db,
-      world.owner,
-      { sourceId: world.sourceId, locationId: world.s01, csv, includesReturns },
-      world.clock.now,
+  const preview = async (csv: string, includesReturns = true) =>
+    (
+      await previewImport(
+        world.db,
+        world.owner,
+        { sourceId: world.sourceId, locationId: world.s01, csv, includesReturns },
+        world.clock.now,
+      )
     ).previewId
 
   beforeEach(async () => {
@@ -57,7 +59,7 @@ describe("overlapping commits on separate SQLite connections", () => {
 
   test("the same line in two previews is committed exactly once", async () => {
     const csv = exportOf("A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,")
-    const outcomes = await race(world, [preview(csv), preview(`${csv}\n`)])
+    const outcomes = await race(world, [await preview(csv), await preview(`${csv}\n`)])
     assert.deepEqual(outcomes.map((entry) => entry.outcome).sort(), ["PREVIEW_STALE", "committed"])
     const state = world.db
       .prepare(
@@ -68,7 +70,7 @@ describe("overlapping commits on separate SQLite connections", () => {
   })
 
   test("a repeated commit of one preview returns the first receipt", async () => {
-    const id = preview(exportOf("A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,"))
+    const id = await preview(exportOf("A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,"))
     const outcomes = await race(world, [id, id])
     assert.deepEqual(outcomes.map((entry) => entry.outcome).sort(), ["committed", "replayed"])
     assert.equal(outcomes[0]?.batchId, outcomes[1]?.batchId)
@@ -78,24 +80,24 @@ describe("overlapping commits on separate SQLite connections", () => {
 
   test("two declarations for the same normalized file cannot both commit", async () => {
     const csv = exportOf("A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,")
-    const outcomes = await race(world, [preview(csv), preview(csv.replaceAll("\n", "\r\n"), false)])
+    const outcomes = await race(world, [await preview(csv), await preview(csv.replaceAll("\n", "\r\n"), false)])
     assert.deepEqual(outcomes.map((entry) => entry.outcome).sort(), ["IMPORT_DECLARATION_CONFLICT", "committed"])
     assert.equal(world.db.prepare("SELECT count(*) AS n FROM sales_fact").get()?.n, 1)
     assert.equal(world.db.prepare("SELECT count(*) AS n FROM import_batch").get()?.n, 1)
   })
 
-  test("a writer that cannot get the lock fails retryably and writes nothing", () => {
-    const id = preview(exportOf("A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,"))
+  test("a writer that cannot get the lock fails retryably and writes nothing", async () => {
+    const id = await preview(exportOf("A1,1,L1,sale,S01,2026-11-20,SKU-A,USD,1000,net_ex_tax,,"))
     const holder = openDatabase(world.file.path)
     const impatient = openDatabase(world.file.path, { busyTimeoutMs: 50 })
     try {
       holder.exec("BEGIN IMMEDIATE")
-      assert.throws(
-        () => commitImport(impatient, world.owner, id, world.clock.now),
+      await assert.rejects(
+        async () => await commitImport(impatient, world.owner, id, world.clock.now),
         (error: unknown) => error instanceof Failure && error.status === 503 && error.code === "SERVICE_BUSY",
       )
       holder.exec("ROLLBACK")
-      const receipt = commitImport(impatient, world.owner, id, world.clock.now)
+      const receipt = await commitImport(impatient, world.owner, id, world.clock.now)
       assert.equal(receipt.replayed, false)
     } finally {
       holder.close()

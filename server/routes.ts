@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite"
 import type { Clock } from "./audit.ts"
 import { id, parseInput, previewInput, rowsQuery, seriesQuery, signInInput } from "./contracts.ts"
 import type { Database } from "./db.ts"
@@ -6,10 +7,12 @@ import { addLocation, addMember, describeScope, revokeGrant } from "./identity/d
 import { type Principal, signIn, signOut } from "./identity/sessions.ts"
 import { commitImport, previewImport } from "./ingest/imports.ts"
 import { currentSchemaVersion, schemaVersion } from "./migrate.ts"
+import { postgresVersion } from "./postgres-migrate.ts"
 import { netSalesDefinition, netSalesRows, netSalesSeries } from "./reporting/net-sales.ts"
 
 export type Result = { status: number; data?: unknown }
 export type RouteContext = {
+  db: Database
   principal: Principal | null
   params: string[]
   query: URLSearchParams
@@ -35,7 +38,7 @@ function principalOf(context: RouteContext): Principal {
 }
 
 /** Every route is listed here; anything else is ROUTE_UNAVAILABLE. Only health and sign-in are anonymous. */
-export function buildRoutes(db: Database, now: Clock): Route[] {
+export function buildRoutes(now: Clock, connected: boolean): Route[] {
   const route = (
     method: Route["method"],
     name: string,
@@ -54,8 +57,9 @@ export function buildRoutes(db: Database, now: Clock): Route[] {
     route(
       "GET",
       "/readyz",
-      () => {
-        allow(currentSchemaVersion(db) === schemaVersion, 503, "SCHEMA_UNAVAILABLE")
+      async ({ db }) => {
+        const version = db instanceof DatabaseSync ? currentSchemaVersion(db) : await postgresVersion(db)
+        allow(version === schemaVersion, 503, "SCHEMA_UNAVAILABLE")
         return { status: 200, data: { status: "ok", schemaVersion } }
       },
       { authenticated: false },
@@ -66,56 +70,72 @@ export function buildRoutes(db: Database, now: Clock): Route[] {
       async (context) => {
         const input = parseInput(signInInput, context.body)
         context.admit("signIn")
-        return { status: 201, data: await signIn(db, input, now) }
+        return { status: 201, data: await signIn(context.db, input, now) }
       },
       { authenticated: false },
     ),
-    route("DELETE", "/v1/sessions/current", (context) => {
-      signOut(db, principalOf(context), now)
+    route("DELETE", "/v1/sessions/current", async (context) => {
+      await signOut(context.db, principalOf(context), now)
       return { status: 204 }
     }),
-    route("GET", "/v1/scope", (context) => ({ status: 200, data: describeScope(db, principalOf(context)) })),
+    route("GET", "/v1/scope", async (context) => ({
+      status: 200,
+      data: await describeScope(context.db, principalOf(context)),
+    })),
     route("GET", "/v1/metrics", () => ({ status: 200, data: { metrics: [netSalesDefinition] } })),
-    route("POST", "/v1/locations", (context) => ({
+    route("POST", "/v1/locations", async (context) => ({
       status: 201,
-      data: addLocation(db, principalOf(context), context.body, now),
+      data: await addLocation(context.db, principalOf(context), context.body, now),
     })),
     route("POST", "/v1/members", async (context) => ({
       status: 201,
-      data: await addMember(db, principalOf(context), context.body, now),
+      data: await addMember(context.db, principalOf(context), context.body, now),
     })),
-    route("DELETE", "/v1/members/:id/grants/:id", (context) => {
+    route("DELETE", "/v1/members/:id/grants/:id", async (context) => {
       const [personId, locationId] = context.params.map((value) => parseInput(id, value))
-      revokeGrant(db, principalOf(context), personId ?? "", locationId ?? "", now)
+      await revokeGrant(context.db, principalOf(context), personId ?? "", locationId ?? "", now)
       return { status: 204 }
     }),
     route(
       "POST",
       "/v1/imports/previews",
-      (context) => {
+      async (context) => {
         const principal = principalOf(context)
         const input = parseInput(previewInput, context.body)
         context.admit("preview")
-        return { status: 200, data: previewImport(db, principal, input, now) }
+        return { status: 200, data: await previewImport(context.db, principal, input, now) }
       },
       { bodyLimit: exportBody },
     ),
     route(
       "POST",
       "/v1/imports/previews/:id/commit",
-      (context) => {
-        const receipt = commitImport(db, principalOf(context), parseInput(id, context.params[0]), now)
+      async (context) => {
+        const receipt = await commitImport(
+          context.db,
+          principalOf(context),
+          parseInput(id, context.params[0]),
+          now,
+        )
         return { status: receipt.replayed ? 200 : 201, data: receipt }
       },
       { bodyLimit: 0 },
     ),
-    route("GET", "/v1/reports/net_sales/series", (context) => {
+    route("GET", "/v1/reports/net_sales/series", async (context) => {
       const query = parseInput(seriesQuery, Object.fromEntries(context.query))
-      return { status: 200, data: netSalesSeries(db, principalOf(context), query, now) }
+      return { status: 200, data: await netSalesSeries(context.db, principalOf(context), query, now) }
     }),
-    route("GET", "/v1/reports/net_sales/rows", (context) => {
+    route("GET", "/v1/reports/net_sales/rows", async (context) => {
       const query = parseInput(rowsQuery, Object.fromEntries(context.query))
-      return { status: 200, data: netSalesRows(db, principalOf(context), query, now) }
+      return { status: 200, data: await netSalesRows(context.db, principalOf(context), query, now) }
     }),
-  ]
+  ].filter(
+    (route) =>
+      !connected ||
+      !(
+        route.name === "/v1/sessions" ||
+        route.name === "/v1/sessions/current" ||
+        (route.name === "/v1/members" && route.method === "POST")
+      ),
+  )
 }

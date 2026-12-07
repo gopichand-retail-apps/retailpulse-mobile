@@ -28,6 +28,8 @@ NetSalesSeries seriesFor({
   Coverage completeness = Coverage.complete,
   bool detailAllowed = true,
   int missingDays = 0,
+  int partialDays = 0,
+  List<Watermark>? watermarks,
 }) => NetSalesSeries(
   snapshotId: 'snapshot-$from',
   formulaVersion: 1,
@@ -37,7 +39,7 @@ NetSalesSeries seriesFor({
   toLocalExclusive: to,
   completeness: completeness,
   missingDays: missingDays,
-  partialDays: 0,
+  partialDays: partialDays,
   currencies:
       currencies ??
       [
@@ -54,24 +56,22 @@ NetSalesSeries seriesFor({
           ],
         ),
       ],
-  watermarks: [
-    Watermark(
-      sourceName: 'Register export',
-      coveredFrom: '2026-11-02',
-      coveredToExclusive: '2026-11-07',
-      lastIngestAt: DateTime.utc(2026, 11, 10, 15),
-    ),
-  ],
+  watermarks:
+      watermarks ??
+      [
+        Watermark(
+          sourceName: 'Register export',
+          earliestImportFrom: '2026-11-02',
+          latestImportToExclusive: '2026-11-07',
+          lastIngestAt: DateTime.utc(2026, 11, 10, 15),
+        ),
+      ],
   detailAllowed: detailAllowed,
   generatedAt: DateTime.utc(2026, 11, 10, 15),
   expiresAt: DateTime.utc(2026, 11, 10, 15, 15),
 );
 
-Scope scopeWith({
-  String? coverageFrom,
-  String? coverageToExclusive,
-  String role = 'location_manager',
-}) => Scope(
+Scope scopeWith({String? coverageFrom, String? coverageToExclusive, String role = 'location_manager'}) => Scope(
   personName: 'Synthetic Manager',
   role: role,
   businessName: 'Synthetic Tea Co',

@@ -1,12 +1,15 @@
 import { randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { loadConfig } from "../server/config.ts"
-import { openDatabase } from "../server/db.ts"
+import { loadConfig, loadServiceConfig } from "../server/config.ts"
+import { type Database, openDatabase } from "../server/db.ts"
 import { bootstrapOwner } from "../server/identity/bootstrap.ts"
 import { addLocation, addMember } from "../server/identity/directory.ts"
 import { authenticate, signIn } from "../server/identity/sessions.ts"
 import { migrate } from "../server/migrate.ts"
+import { PostgresStore } from "../server/postgres.ts"
+import { migratePostgres } from "../server/postgres-migrate.ts"
+import { recover, recoveryKey } from "./recovery.ts"
 
 /**
  * Local operator commands. They use the same service modules as the API and never print passwords.
@@ -14,17 +17,22 @@ import { migrate } from "../server/migrate.ts"
  *   bootstrap <spec.json> <password.txt> single-use first-owner enrollment for an empty instance
  *   it-setup                             create a fresh synthetic IT book (RETAILPULSE_ENV=it only)
  */
-const [command, specPath, passwordPath] = process.argv.slice(2)
-const config = loadConfig(process.env)
+const [command, specPath, passwordPath, keyPath] = process.argv.slice(2)
+function operatorConfig() {
+  if (process.env.RETAILPULSE_ENV !== "rehearsal") return loadConfig(process.env)
+  const config = loadServiceConfig(process.env)
+  if (config.environment !== "rehearsal") throw new Error("Use the PostgreSQL operator for production.")
+  return config
+}
+const config = operatorConfig()
 const now = () => new Date()
 
 async function itSetup() {
   if (config.environment !== "it") throw new Error("it-setup runs only with RETAILPULSE_ENV=it.")
+  const pgUrl = process.env.RETAILPULSE_IT_POSTGRES_URL
   if (existsSync(config.databasePath)) throw new Error("The IT database already exists; it is never overwritten.")
   mkdirSync(dirname(config.databasePath), { recursive: true })
-  const db = openDatabase(config.databasePath)
-  try {
-    migrate(db)
+  const seed = async (db: Database) => {
     const secret = () => randomBytes(18).toString("base64url")
     const people = {
       owner: { login: "owner@retailpulse.test", password: secret() },
@@ -44,8 +52,8 @@ async function itSetup() {
       now,
     )
     const session = await signIn(db, people.owner, now)
-    const owner = authenticate(db, `Bearer ${session.token}`, now)
-    const s02 = addLocation(
+    const owner = await authenticate(db, `Bearer ${session.token}`, now)
+    const s02 = await addLocation(
       db,
       owner,
       { code: "S02", name: "Mill Road", timeZone: "America/Chicago", currency: "USD" },
@@ -58,23 +66,49 @@ async function itSetup() {
       const person = people[key]
       await addMember(db, owner, { ...person, displayName: name, role, locationIds: [boot.locationId] }, now)
     }
-    const output = join(dirname(config.databasePath), "credentials.json")
-    writeFileSync(output, `${JSON.stringify({ ...people, s01: boot.locationId, s02: s02.id }, null, 2)}\n`, {
-      flag: "wx",
-      mode: 0o600,
-    })
-    process.stdout.write(`Synthetic IT book created. Credentials were written to ${output}.\n`)
-  } finally {
-    db.close()
+    return { ...people, s01: boot.locationId, s02: s02.id }
   }
+  let people: Awaited<ReturnType<typeof seed>>
+  if (pgUrl) {
+    const store = new PostgresStore(pgUrl, { local: true })
+    try {
+      await migratePostgres(store)
+      people = await store.transaction(seed)
+    } finally {
+      await store.close()
+    }
+  } else {
+    const local = openDatabase(config.databasePath)
+    try {
+      migrate(local)
+      people = await seed(local)
+    } finally {
+      local.close()
+    }
+  }
+  const output = join(dirname(config.databasePath), "credentials.json")
+  writeFileSync(output, `${JSON.stringify(people, null, 2)}\n`, {
+    flag: "wx",
+    mode: 0o600,
+  })
+  process.stdout.write(`Synthetic IT book created. Credentials were written to ${output}.\n`)
 }
 
 async function main() {
-  if (command === "migrate") {
+  if ((command === "backup" || command === "restore") && specPath && passwordPath && keyPath) {
+    const key = recoveryKey(readFileSync(keyPath, "utf8"))
+    try {
+      const version = await recover(command, specPath, passwordPath, key)
+      process.stdout.write(`${JSON.stringify({ event: command, schemaVersion: version })}\n`)
+    } finally {
+      key.fill(0)
+    }
+  } else if (command === "migrate") {
     const db = openDatabase(config.databasePath)
     process.stdout.write(`Schema version ${migrate(db)}.\n`)
     db.close()
   } else if (command === "bootstrap" && specPath && passwordPath) {
+    mkdirSync(dirname(config.databasePath), { recursive: true, mode: 0o700 })
     const db = openDatabase(config.databasePath)
     try {
       migrate(db)
@@ -86,7 +120,10 @@ async function main() {
       db.close()
     }
   } else if (command === "it-setup") await itSetup()
-  else throw new Error("Use: migrate | bootstrap <spec.json> <password.txt> | it-setup")
+  else
+    throw new Error(
+      "Use: migrate | bootstrap <spec> <password-file> | it-setup | backup/restore <source> <target> <key-file>",
+    )
 }
 
 await main()

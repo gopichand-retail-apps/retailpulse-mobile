@@ -48,12 +48,15 @@ describe("identity and directory", () => {
       { login: "  OWNER@RetailPulse.TEST ", password: passwords.owner },
       world.clock.now,
     )
-    assert.equal(authenticate(world.db, `Bearer ${session.token}`, world.clock.now).role, "owner")
+    assert.equal((await authenticate(world.db, `Bearer ${session.token}`, world.clock.now)).role, "owner")
     await assert.rejects(
       signIn(world.db, { login: "owner@retailpulse.test", password: `${passwords.owner}x` }, world.clock.now),
       fails(401, "INVALID_CREDENTIALS"),
     )
-    assert.throws(() => authenticate(world.db, "Bearer short", world.clock.now), fails(401, "UNAUTHENTICATED"))
+    await assert.rejects(
+      async () => await authenticate(world.db, "Bearer short", world.clock.now),
+      fails(401, "UNAUTHENTICATED"),
+    )
   })
 
   test("sessions end at their absolute lifetime even when active", async () => {
@@ -64,19 +67,19 @@ describe("identity and directory", () => {
     )
     for (let hour = 0; hour < 23; hour++) {
       world.clock.advance(30 * 60 * 1000)
-      authenticate(world.db, `Bearer ${session.token}`, world.clock.now)
+      await authenticate(world.db, `Bearer ${session.token}`, world.clock.now)
     }
     world.clock.advance(31 * 60 * 1000)
-    assert.throws(
-      () => authenticate(world.db, `Bearer ${session.token}`, world.clock.now),
+    await assert.rejects(
+      async () => await authenticate(world.db, `Bearer ${session.token}`, world.clock.now),
       fails(401, "UNAUTHENTICATED"),
     )
   })
 
   test("directory changes are owner-only and keep identities unique", async () => {
-    assert.throws(
-      () =>
-        addLocation(
+    await assert.rejects(
+      async () =>
+        await addLocation(
           world.db,
           world.manager,
           { code: "S09", name: "N", timeZone: "UTC", currency: "USD" },
@@ -84,9 +87,9 @@ describe("identity and directory", () => {
         ),
       fails(403, "ROLE_FORBIDDEN"),
     )
-    assert.throws(
-      () =>
-        addLocation(
+    await assert.rejects(
+      async () =>
+        await addLocation(
           world.db,
           world.owner,
           { code: "S02", name: "Dup", timeZone: "UTC", currency: "USD" },
@@ -111,9 +114,9 @@ describe("identity and directory", () => {
       ),
       fails(404, "LOCATION_UNAVAILABLE"),
     )
-    revokeGrant(world.db, world.owner, world.manager.personId, world.s01, world.clock.now)
-    assert.throws(
-      () => revokeGrant(world.db, world.owner, world.manager.personId, world.s01, world.clock.now),
+    await revokeGrant(world.db, world.owner, world.manager.personId, world.s01, world.clock.now)
+    await assert.rejects(
+      async () => await revokeGrant(world.db, world.owner, world.manager.personId, world.s01, world.clock.now),
       fails(404, "GRANT_UNAVAILABLE"),
     )
   })

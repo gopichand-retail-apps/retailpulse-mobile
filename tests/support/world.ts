@@ -54,7 +54,7 @@ export async function principalFor(
   clock: TestClock,
 ) {
   const session = await signIn(db, { login, password }, clock.now)
-  return authenticate(db, `Bearer ${session.token}`, clock.now)
+  return await authenticate(db, `Bearer ${session.token}`, clock.now)
 }
 
 export type World = Awaited<ReturnType<typeof createWorld>>
@@ -76,7 +76,7 @@ export async function createWorld(clock = new TestClock()) {
     clock.now,
   )
   const owner: Principal = await principalFor(db, "owner@retailpulse.test", passwords.owner, clock)
-  const s02 = addLocation(
+  const s02 = await addLocation(
     db,
     owner,
     { code: "S02", name: "Mill Road", timeZone: "America/Chicago", currency: "USD" },

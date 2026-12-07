@@ -12,16 +12,20 @@ export function requireRole(principal: Principal, ...roles: Role[]) {
  * Owners read every location of their business; other roles read only active grants. A location that
  * does not exist and one the caller may not read produce the same response, so IDs cannot be probed.
  */
-export function readableLocation(db: Database, principal: Principal, locationId: string): LocationRow {
+export async function readableLocation(
+  db: Database,
+  principal: Principal,
+  locationId: string,
+): Promise<LocationRow> {
   const row =
     principal.role === "owner"
-      ? one<LocationRow>(
+      ? await one<LocationRow>(
           db,
           "SELECT id, code, name, time_zone, currency FROM location WHERE id = ? AND business_id = ?",
           locationId,
           principal.businessId,
         )
-      : one<LocationRow>(
+      : await one<LocationRow>(
           db,
           `SELECT l.id, l.code, l.name, l.time_zone, l.currency FROM location l
            JOIN location_grant g ON g.location_id = l.id
@@ -34,14 +38,14 @@ export function readableLocation(db: Database, principal: Principal, locationId:
   return row
 }
 
-export function readableLocations(db: Database, principal: Principal): LocationRow[] {
+export async function readableLocations(db: Database, principal: Principal): Promise<LocationRow[]> {
   return principal.role === "owner"
-    ? many<LocationRow>(
+    ? await many<LocationRow>(
         db,
         "SELECT id, code, name, time_zone, currency FROM location WHERE business_id = ? ORDER BY code LIMIT 200",
         principal.businessId,
       )
-    : many<LocationRow>(
+    : await many<LocationRow>(
         db,
         `SELECT l.id, l.code, l.name, l.time_zone, l.currency FROM location l
          JOIN location_grant g ON g.location_id = l.id

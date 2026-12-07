@@ -11,24 +11,29 @@ import 'theme.dart';
 final _navigator = GlobalKey<NavigatorState>();
 
 class RetailPulseApp extends ConsumerWidget {
-  const RetailPulseApp({super.key, this.configured = true});
+  const RetailPulseApp({super.key, this.configured = true, this.synthetic = false});
 
   /// False when this build has no permitted reporting service origin.
   final bool configured;
+  final bool synthetic;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final copy = ref.watch(copyProvider);
     ref.listen(sessionProvider, (previous, next) {
-      final signedOut = previous?.value != null && next.hasValue && next.value == null;
-      if (signedOut) _navigator.currentState?.popUntil((route) => route.isFirst);
+      final prior = previous?.value;
+      if (prior == null || !next.hasValue) return;
+      final active = next.value;
+      if (active == null || active.loginKey != prior.loginKey || !prior.scope.hasSameAccessAs(active.scope)) {
+        _navigator.currentState?.popUntil((route) => route.isFirst);
+      }
     });
     return MaterialApp(
       navigatorKey: _navigator,
       title: copy.text('app.title'),
       theme: buildTheme(RetailPulseTokens.light, Brightness.light),
       darkTheme: buildTheme(RetailPulseTokens.dark, Brightness.dark),
-      home: configured ? const _SessionGate() : const _Unconfigured(),
+      home: configured ? _SessionGate(synthetic: synthetic) : const _Unconfigured(),
     );
   }
 }
@@ -36,7 +41,9 @@ class RetailPulseApp extends ConsumerWidget {
 /// Signed out → sign-in; signed in → that person's overview, keyed by the
 /// session so no widget state survives into another person's session.
 class _SessionGate extends ConsumerWidget {
-  const _SessionGate();
+  const _SessionGate({required this.synthetic});
+
+  final bool synthetic;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -45,8 +52,8 @@ class _SessionGate extends ConsumerWidget {
         .watch(sessionProvider)
         .when(
           data: (session) => session == null
-              ? const SignInPage()
-              : OverviewPage(key: ValueKey(session.token), scope: session.scope),
+              ? SignInPage(synthetic: synthetic)
+              : OverviewPage(key: ValueKey(session.loginKey), scope: session.scope),
           error: (error, _) => Scaffold(
             appBar: AppBar(title: Text(copy.text('app.title'))),
             body: SafeArea(

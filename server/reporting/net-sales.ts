@@ -31,8 +31,14 @@ type DaySum = { day: string; currency: string; net: number; n: number }
 /** Facts visible at revision R: committed at or before R and not yet superseded at R. */
 const visibleAt = "revision <= ? AND (superseded_revision IS NULL OR superseded_revision > ?)"
 
-function verifiedDays(db: Database, locationId: string, revision: number, query: SeriesQuery, days: string[]) {
-  const batches = many<{
+async function verifiedDays(
+  db: Database,
+  locationId: string,
+  revision: number,
+  query: SeriesQuery,
+  days: string[],
+) {
+  const batches = await many<{
     source_id: string
     coverage_from: string
     coverage_to_exclusive: string
@@ -72,37 +78,41 @@ function verifiedDays(db: Database, locationId: string, revision: number, query:
 function seriesFor(currency: string, days: string[], verified: Set<string>, sums: DaySum[]) {
   let total = 0
   let contributors = 0
-  let anyMissing = false
+  let anyUnknown = false
   const byDay = new Map(sums.filter((entry) => entry.currency === currency).map((entry) => [entry.day, entry]))
   const points = days.map((day) => {
     const sum = byDay.get(day)
-    const state: Coverage = verified.has(day) ? "complete" : sum?.net ? "partial" : "missing"
-    contributors += sum?.n ?? 0
-    if (state === "missing") {
-      anyMissing = true
-      return { start: day, coverage: state, valueMinor: null, contributors: sum?.n ?? 0 }
-    }
-    total += sum?.net ?? 0
-    return { start: day, coverage: state, valueMinor: sum?.net ?? 0, contributors: sum?.n ?? 0 }
+    const count = sum?.n ?? 0
+    const observedNet = sum?.net ?? 0
+    const complete = verified.has(day)
+    const observationCoverage: Coverage = complete ? "complete" : count > 0 ? "partial" : "missing"
+    const valueMinor = complete || observedNet !== 0 ? observedNet : null
+    contributors += count
+    if (valueMinor === null) anyUnknown = true
+    else total += valueMinor
+    // Installed v1 clients require a null value to have legacy "missing" coverage.
+    const coverage = valueMinor === null ? ("missing" as const) : observationCoverage
+    return { start: day, coverage, observationCoverage, valueMinor, contributors: count }
   })
-  const totalKnown = !anyMissing && (total !== 0 || verified.size === days.length)
+  const totalKnown = !anyUnknown && (total !== 0 || verified.size === days.length)
   return { currency, totalMinor: totalKnown ? total : null, contributors, points }
 }
 
-export function netSalesSeries(db: Database, principal: Principal, query: SeriesQuery, now: Clock) {
-  const location = readableLocation(db, principal, query.locationId)
+export async function netSalesSeries(db: Database, principal: Principal, query: SeriesQuery, now: Clock) {
+  const location = await readableLocation(db, principal, query.locationId)
   const days = localDays(query.fromLocal, query.toLocalExclusive, maxDays)
   allow(days, 422, "INTERVAL_INVALID")
   allow(query.currency === undefined || /^[A-Z]{3}$/.test(query.currency), 422, "CURRENCY_INVALID")
   const currencyFilter = query.currency ?? null
   const revision =
-    one<{ r: number }>(db, "SELECT current_revision AS r FROM business WHERE id = ?", principal.businessId)?.r ?? 0
-  const verified = verifiedDays(db, location.id, revision, query, days)
-  const sums = many<DaySum>(
+    (await one<{ r: number }>(db, "SELECT current_revision AS r FROM business WHERE id = ?", principal.businessId))
+      ?.r ?? 0
+  const verified = await verifiedDays(db, location.id, revision, query, days)
+  const sums = await many<DaySum>(
     db,
     `SELECT business_date AS day, currency, sum(net_minor) AS net, count(*) AS n FROM sales_fact
      WHERE business_id = ? AND location_id = ? AND business_date >= ? AND business_date < ? AND ${visibleAt}
-     AND (? IS NULL OR currency = ?) GROUP BY business_date, currency`,
+     AND (CAST(? AS TEXT) IS NULL OR currency = ?) GROUP BY business_date, currency`,
     principal.businessId,
     location.id,
     query.fromLocal,
@@ -123,20 +133,33 @@ export function netSalesSeries(db: Database, principal: Principal, query: Series
   }
   const completeness: Coverage =
     counts.missingDays === days.length ? "missing" : counts.completeDays === days.length ? "complete" : "partial"
-  const sourceWatermarks = many<Record<string, string>>(
-    db,
-    `SELECT b.source_id AS sourceId, s.name AS sourceName, min(b.coverage_from) AS coveredFrom,
-     max(b.coverage_to_exclusive) AS coveredToExclusive, max(b.committed_at) AS lastIngestAt
+  // These are location-wide import bounds per source. The intervals can contain gaps.
+  const sourceWatermarks = (
+    await many<{
+      sourceId: string
+      sourceName: string
+      coveredFrom: string
+      coveredToExclusive: string
+      lastIngestAt: string
+    }>(
+      db,
+      `SELECT b.source_id AS "sourceId", s.name AS "sourceName", min(b.coverage_from) AS "coveredFrom",
+     max(b.coverage_to_exclusive) AS "coveredToExclusive", max(b.committed_at) AS "lastIngestAt"
      FROM import_batch b JOIN data_source s ON s.id = b.source_id WHERE b.location_id = ? AND b.revision <= ?
-     GROUP BY b.source_id, s.name ORDER BY s.name LIMIT 20`,
-    location.id,
-    revision,
+     GROUP BY b.source_id, s.name ORDER BY s.name, b.source_id LIMIT 20`,
+      location.id,
+      revision,
+    )
   ).map((row) => ({ ...row }))
   const at = now()
   const snapshotId = randomUUID()
   const expiresAt = new Date(at.getTime() + snapshotTtlMs).toISOString()
-  run(db, "DELETE FROM report_snapshot WHERE expires_at < ?", new Date(at.getTime() - 86_400_000).toISOString())
-  run(
+  await run(
+    db,
+    "DELETE FROM report_snapshot WHERE expires_at < ?",
+    new Date(at.getTime() - 86_400_000).toISOString(),
+  )
+  await run(
     db,
     `INSERT INTO report_snapshot (id, business_id, person_id, location_id, metric, formula_version, from_local,
      to_local_exclusive, currency, revision, created_at, expires_at) VALUES (?,?,?,?,'net_sales',?,?,?,?,?,?,?)`,
@@ -202,14 +225,14 @@ export type DrillRow = {
 }
 
 /** Contributing lines of a snapshot. Rechecks role, ownership, expiry and the location grant on every page. */
-export function netSalesRows(
+export async function netSalesRows(
   db: Database,
   principal: Principal,
   query: { snapshotId: string; cursor?: string | undefined; limit?: number | undefined },
   now: Clock,
 ) {
   if (principal.role === "restricted_viewer") throw new Failure(403, "DETAIL_FORBIDDEN")
-  const snapshot = one<SnapshotRow>(
+  const snapshot = await one<SnapshotRow>(
     db,
     `SELECT id, location_id, from_local, to_local_exclusive, currency, revision, expires_at FROM report_snapshot
      WHERE id = ? AND person_id = ? AND business_id = ?`,
@@ -219,30 +242,32 @@ export function netSalesRows(
   )
   allow(snapshot, 404, "SNAPSHOT_UNAVAILABLE")
   allow(snapshot.expires_at > now().toISOString(), 410, "SNAPSHOT_EXPIRED")
-  readableLocation(db, principal, snapshot.location_id)
+  await readableLocation(db, principal, snapshot.location_id)
   const limit = query.limit ?? 50
   allow(Number.isInteger(limit) && limit >= 1 && limit <= 200, 422, "LIMIT_INVALID")
-  const after = query.cursor ? openCursor(db, snapshot.id, query.cursor) : { date: "", id: 0 }
-  const rows = many<DrillRow>(
-    db,
-    `SELECT id, business_date AS businessDate, currency, kind, document_ref AS documentRef,
-     document_revision AS documentRevision, line_ref AS lineRef, sku, net_minor AS netMinor,
-     original_document_ref AS originalDocumentRef, original_line_ref AS originalLineRef, batch_id AS batchId
+  const after = query.cursor ? await openCursor(db, snapshot.id, query.cursor) : { date: "", id: 0 }
+  const rows = (
+    await many<DrillRow>(
+      db,
+      `SELECT id, business_date AS "businessDate", currency, kind, document_ref AS "documentRef",
+     document_revision AS "documentRevision", line_ref AS "lineRef", sku, net_minor AS "netMinor",
+     original_document_ref AS "originalDocumentRef", original_line_ref AS "originalLineRef", batch_id AS "batchId"
      FROM sales_fact WHERE business_id = ? AND location_id = ? AND business_date >= ? AND business_date < ?
-     AND ${visibleAt} AND (? IS NULL OR currency = ?) AND (business_date > ? OR (business_date = ? AND id > ?))
+     AND ${visibleAt} AND (CAST(? AS TEXT) IS NULL OR currency = ?) AND (business_date > ? OR (business_date = ? AND id > ?))
      ORDER BY business_date, id LIMIT ?`,
-    principal.businessId,
-    snapshot.location_id,
-    snapshot.from_local,
-    snapshot.to_local_exclusive,
-    snapshot.revision,
-    snapshot.revision,
-    snapshot.currency,
-    snapshot.currency,
-    after.date,
-    after.date,
-    after.id,
-    limit + 1,
+      principal.businessId,
+      snapshot.location_id,
+      snapshot.from_local,
+      snapshot.to_local_exclusive,
+      snapshot.revision,
+      snapshot.revision,
+      snapshot.currency,
+      snapshot.currency,
+      after.date,
+      after.date,
+      after.id,
+      limit + 1,
+    )
   ).map((row) => ({ ...row }))
   const page = rows.slice(0, limit)
   const last = page.at(-1)
@@ -250,6 +275,8 @@ export function netSalesRows(
     snapshotId: snapshot.id,
     rows: page,
     nextCursor:
-      rows.length > limit && last ? sealCursor(db, snapshot.id, { date: last.businessDate, id: last.id }) : null,
+      rows.length > limit && last
+        ? await sealCursor(db, snapshot.id, { date: last.businessDate, id: last.id })
+        : null,
   }
 }

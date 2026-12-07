@@ -1,107 +1,80 @@
-# RetailPulse mobile
+# RetailPulse Mobile
 
-No CI is configured yet, so there is no build badge. Status: **slice RP-A, synthetic local development only.**
+RetailPulse helps a store manager explain a net sales number during a shift. The business owner imports a sales and returns extract. The manager checks coverage, compares days in one currency, and opens the exact records behind the number. A restricted viewer can see authorized totals and daily values. Contributing records require a manager or owner grant.
 
-RetailPulse is a store manager's reporting book. A business owner imports a sales and returns export. Managers
-then read net merchandise sales for the locations they are allowed to see, and can trace every number to its
-contributing source lines. Missing data is shown as unknown, never as zero.
+## Reconcile your first report
 
-| Part | Technology | Path |
-| --- | --- | --- |
-| Native client (Android, iOS) | Flutter 3.50.1, Dart 3.14, Riverpod 3.5, Material 3 | `lib/` |
-| Reporting service, loopback only | Node 24.15 ESM (TypeScript type stripping), `node:sqlite`, zod | `server/` |
+1. As an owner, open **More actions → Import sales export**. Choose the source and store. Set the business dates and declare full sales coverage and included returns only when the source guarantees them. Choose the CSV, then select **Preview import**.
+2. Review the store, dates, currency totals and rejected rows. The sample contains six new lines, one duplicate and two rejected lines. Select **Confirm import**, then **View report**. After a connection error during confirmation, use **Check again** on the same preview to recover its receipt.
+3. As a manager, open Harbor Street for November 2–6 using the period bar or filter icon. Read the **Daily values** table under the chart. Select a row, or select a chart day and choose **Filter report to this day and currency**. Selecting November 2 in USD narrows the report to two lines for USD 35.00.
+4. Open **View contributing records**. For November 2 the two source lines are USD 10.00 and USD 25.00. Over the week, the November 3 amount is USD 17.99 because a USD 19.99 sale and a USD −2.00 return posted that day. CAD is shown on its own.
 
-Version 0.1.0 (build 1). There is no downloadable build: no release key, approved HTTPS service or distribution
-channel exists yet, so nothing is published. See [release evidence](docs/RELEASE-EVIDENCE.md).
-
-## What works in slice RP-A
-
-- **Single-use first-owner bootstrap** from a local operator tool. The owner then adds locations and
-  location-manager or restricted-viewer accounts.
-- **Sign-in** with Argon2id passwords. Bearer sessions expire after 12 hours, or 60 minutes idle. The token is kept
-  in OS secure storage and purged on sign-out.
-- **Owner import of `sales_export.v1` CSV files:** pick the file, preview it (accepted, duplicate, correction and
-  rejected rows, per-currency totals, declared coverage), then confirm the same source, location, dates and file.
-  Identical retries return the original receipt. A different declaration for that file returns a conflict.
-  Corrections supersede earlier revisions, and failed reconciliation keeps the previous snapshot visible.
-- **Net merchandise sales by business date and currency,** with complete, partial and missing coverage. The report
-  shows a bar trend, an accessible daily table with the same points, freshness, and the formula version.
-- **Drill-down to the contributing lines of an immutable snapshot,** through a signed cursor. Access is rechecked
-  on every page.
-- **Scope enforcement on the service:** managers read assigned locations only, restricted viewers read aggregates
-  only, and cross-location reads return the same "unavailable" answer as unknown IDs.
-
-Saved views, export, offline cache, translations and the inventory, order, support and workforce metrics are not
-built yet. See the [backlog](docs/09-IMPLEMENTATION-BACKLOG.md) and [limitations](#limitations).
-
-## Quick start (Windows, synthetic data)
-
-Prerequisites: workspace Node 24.15.0, Flutter 3.50.1, Android SDK with the API 35 x86_64 image for
-emulator tests, and an installed JDK 21. The preview build uses Microsoft OpenJDK 21.0.11+10.
-Set `JAVA_HOME` to that JDK for the build shell. See [release evidence](docs/RELEASE-EVIDENCE.md) for the
-clean ARM64 build procedure.
-
-```powershell
-npm.cmd ci                                    # service dependencies, frozen
-Copy-Item .env.example .local\dev.env         # development profile (git-ignored)
-node --env-file=.local/dev.env tools/operator.ts migrate
-# Enroll the first owner once: a JSON spec (business, owner, first location, source) plus a password file.
-node --env-file=.local/dev.env tools/operator.ts bootstrap .local\owner.json .local\owner-password.txt
-npm.cmd run api                               # listens on 127.0.0.1:47320 only
-```
-
-Run the client on the dedicated emulator through an authorized loopback mapping:
-
-```powershell
-adb -s emulator-5590 reverse tcp:47320 tcp:47320
-flutter run -d emulator-5590 --dart-define=RP_API_BASE=http://127.0.0.1:47320
-```
-
-Debug builds accept plain HTTP only to `127.0.0.1` or `localhost`. Every other build needs an HTTPS origin.
-Without one, the app says that no reporting service is configured.
-
-## Checks
-
-| Command | What it covers |
+| What you see | How to use it |
 | --- | --- |
-| `npm.cmd run typecheck` / `lint` / `format:check` | Strict TypeScript, Biome |
-| `npm.cmd test` | Service: parser, import, reporting math, scopes, HTTP boundary, worker-thread concurrency |
-| `npm.cmd run coverage` | The same suite with a gate of at least 90% lines, branches and functions |
-| `flutter analyze` / `flutter test` | Client: copy contract, parsing, state races, session, widgets |
-| `tools\run-it.ps1` | P0 on the `RetailPulse_RPA_API35` emulator against a fresh synthetic IT book |
+| **Complete**, USD 0.00 | The source confirmed coverage. An empty day has zero lines. A sale and an equal return have two lines, so check those records before interpreting the zero. |
+| **Partial coverage**, final net unknown | Some lines arrived. Even a USD +5.00 sale and USD −5.00 return leave the final net unknown while coverage is incomplete. |
+| **Missing**, unknown | There is no usable observation for that day and currency. Ask for the complete or corrected extract before using the day to make a sales decision. |
 
-Results with dates and environments are in [test and acceptance](docs/06-TEST-AND-ACCEPTANCE.md).
+## The same workflow on Android
 
-## Layout
+<img src="docs/screenshots/import-preview.png" width="360" alt="Harbor Street import preview showing six new lines, one duplicate, two rejects, and separate CAD and USD totals.">
 
-```text
-lib/app        composition, theme tokens, endpoint rule      server/identity   bootstrap, sessions, grants
-lib/core       copy adapter, API client, JSON, money, dates  server/ingest     CSV reader, classify, import
-lib/features   session, report, import                       server/reporting  net sales, snapshots, cursor
-public/        retailpulse.model.json (all authored copy)    tests/            node:test suites
-fixtures/      synthetic sales export + expected totals      tools/            operator, IT runner, fixture
-integration_test/  device P0 flow                            docs/             architecture, evidence, ADRs
+*The preview lets the owner review amounts and rejected records before publishing the batch.*
+
+<img src="docs/screenshots/mixed-week.png" width="360" alt="Harbor Street report for November 2 to 6 with partial coverage, a USD trend and the Daily values table.">
+
+*The mixed week shows USD 35.00 on November 2. Warnings above the trend identify the limits of the period total.*
+
+<img src="docs/screenshots/daily-coverage.png" width="360" alt="Daily USD table showing a complete zero on November 4 and unknown sales on November 6.">
+
+*Review daily coverage before comparing shifts.*
+
+<img src="docs/screenshots/contributing-records.png" width="360" alt="Manager drill-down at revision one showing USD 10.00 and USD 25.00 source lines, followed by a return linked to its original sale.">
+
+*The snapshot shows the source reference, business date, amount and revision for each permitted line.*
+
+## Run the synthetic book
+
+Use Node 24.15.0, Flutter 3.50.1, Android SDK, JDK 21 and the dedicated API 35 Android emulator. Set **JAVA_HOME** to an installed JDK 21 and put Node and Flutter on PATH. The script defaults to this workspace’s tool locations and accepts explicit paths. Verify the emulator serial before running.
+
+```powershell
+npm.cmd ci
+flutter pub get --enforce-lockfile
+adb devices
+adb -s emulator-5590 emu avd name
+powershell -ExecutionPolicy Bypass -File tools/run-it.ps1 -Serial emulator-5590 -Port 47321
 ```
 
-## Documentation
+The run creates a private synthetic book and random owner, manager and viewer credentials under **.local/it/run-…**. It starts the API, checks **/readyz**, maps the port to the emulator, runs the walkthrough, and closes its own listener. The walkthrough injects the sample file into the app’s import flow.
 
-[Start here](docs/00-START-HERE.md) · [Architecture](docs/03-ARCHITECTURE.md) ·
-[Data and API contracts](docs/04-DATA-AND-API-CONTRACTS.md) · [Tests](docs/06-TEST-AND-ACCEPTANCE.md) ·
-[Progress](docs/10-PROGRESS-AND-HANDOFF.md) · [Release evidence](docs/RELEASE-EVIDENCE.md) ·
-[Cost register](docs/INFRASTRUCTURE-AND-COST.md) · [Learning walkthrough](docs/learning/05-VERTICAL-SLICE-WALKTHROUGH.md)
+For a manual walkthrough, create a fresh path, then keep the API running in a separate shell while using the app. Open **credentials.json** from the new book in your editor and sign in with its synthetic owner. Copy the sample CSV into the dedicated emulator’s **Download** folder to exercise the file picker.
 
-## Limitations
+```powershell
+$env:RETAILPULSE_ENV = 'it'
+$env:RETAILPULSE_PORT = '47321'
+$env:RETAILPULSE_DB = '.local/manual-harbor/reporting.sqlite'
+node tools/operator.ts it-setup
+node server/main.ts
+```
 
-- **Local and synthetic only.** No real business, employee or customer data. No HTTPS service is deployed, so the
-  app is not ready for employee use.
-- **iOS has not been built.** It needs an eligible Mac with Xcode. Source compatibility is not a build result.
-- **Not yet verified:**
-  - offline aggregate cache and logout purge of cached aggregates (no cache exists yet)
-  - screen readers, physical devices, and profile-mode performance
-- **Built for English only.** The copy adapter enforces locale parity and right-to-left direction, but only
-  English text is authored.
-- **Small-group withholding for restricted viewers** waits on an owner-approved disclosure threshold.
-- **The service's rate limits are process-local.** It is a single-process, single-writer service.
+```powershell
+Invoke-RestMethod http://127.0.0.1:47321/readyz
+adb -s emulator-5590 reverse tcp:47321 tcp:47321
+adb -s emulator-5590 push fixtures/synthetic/sales-export-s01-v1.csv /sdcard/Download/
+flutter run -d emulator-5590 --dart-define=RP_API_BASE=http://127.0.0.1:47321
+```
 
-Third-party packages keep their own licenses; see `pubspec.lock` and `package-lock.json`. The owner has not
-chosen a project license.
+## Services and data ownership
+
+| Part | What it does | Where it runs |
+| --- | --- | --- |
+| Flutter | Import, report and scoped records. Stores the session credential in Android Keystore or iOS Keychain-backed storage. Report data stays in memory. | Phone or emulator, configured with **RP_API_BASE** |
+| Node reporting API | Checks role and location, validates an extract, publishes immutable fact versions and serves a frozen report revision. **/healthz** checks the process and **/readyz** checks the schema. | An operator runs a loopback IT process or an approved HTTPS service |
+| Reporting book | Stores extracted lines, coverage, receipts, grants, audit and snapshot metadata. | SQLite at **RETAILPULSE_DB** for local IT, or private PostgreSQL behind the HTTPS API via server-only **RETAILPULSE_PG_URL** |
+| Supabase Auth | Issues the connected app’s session for staff enrolled by the operator. Enabled sign-in choices come from **RP_AUTH_PROVIDERS**. The API checks the configured **RETAILPULSE_AUTH_ISSUER** and looks up the person’s reporting grants. | Approved identity project, after provider setup |
+
+Start the reporting book and API before using the app. If the service is unreachable, reopen or refresh after reconnecting. A disconnected device cannot confirm an import or load and authorize a report. The app has no persistent offline report cache.
+
+The supported import is an owner-approved **sales_export.v1** CSV. RetailFlow remains the owner of its sales and returns. A connected feed requires a scoped, versioned extract with line IDs, business dates, return linkage and explicit completeness. Inventory, staffing and support metrics, saved views and report export are proposed. The best next improvement is a reconciled RetailFlow sales and returns feed. Its first check is a store manager matching a register close to an independently summed Pulse report, including a rejected day and a corrected line, with one fewer manual file step.
+
+[Architecture and operating paths](docs/03-ARCHITECTURE.md) · [Release evidence and owner checks](docs/RELEASE-EVIDENCE.md) · [Data and API contracts](docs/04-DATA-AND-API-CONTRACTS.md) · [Deployment and recovery](docs/INFRASTRUCTURE-AND-COST.md)

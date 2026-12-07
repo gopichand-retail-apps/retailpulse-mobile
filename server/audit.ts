@@ -19,8 +19,8 @@ export type AuditEntry = {
 }
 
 /** Privileged successes and denials. Never record passwords, tokens, file contents or row values. */
-export function audit(db: Database, entry: AuditEntry, now: Clock) {
-  run(
+export async function audit(db: Database, entry: AuditEntry, now: Clock) {
+  await run(
     db,
     "INSERT INTO audit_event (business_id, actor_id, action, target, result, correlation_id, at) VALUES (?,?,?,?,?,?,?)",
     entry.businessId,
